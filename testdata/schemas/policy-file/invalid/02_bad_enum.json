@@ -1,0 +1,8 @@
+{
+  "version": "1.0.0",
+  "mode": "enforce",
+  "layer": "invariants",
+  "default_decision": "deny",
+  "unknown_handling": "deny",
+  "rules": []
+}

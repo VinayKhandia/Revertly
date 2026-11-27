@@ -1,0 +1,12 @@
+name: git_commit
+version: 1.0.0
+inputs_schema:
+  type: object
+effect_class: reversible
+preview:
+  method: diff
+undo:
+  method: restore_snapshot
+idempotency_key_field: message
+required_capabilities:
+  - git.write

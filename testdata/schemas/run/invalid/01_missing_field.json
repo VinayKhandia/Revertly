@@ -1,0 +1,10 @@
+{
+  "id": "run-001",
+  "state": "begun",
+  "snapshot_id": "snap-001",
+  "workspace_path": "/tmp/revertly/wt/run-001",
+  "budget_used": {
+    "actions": 0,
+    "external_effects": 0
+  }
+}

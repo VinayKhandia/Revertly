@@ -1,0 +1,12 @@
+name: open_pr
+version: 1.0.0
+inputs_schema:
+  type: object
+effect_class: deferrable
+preview:
+  method: summary
+undo:
+  method: drop_outbox
+idempotency_key_field: branch
+required_capabilities:
+  - github.pr.create

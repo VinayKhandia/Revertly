@@ -1,0 +1,12 @@
+name: git_push_force
+version: 1.0.0
+inputs_schema:
+  type: object
+effect_class: irreversible
+preview:
+  method: summary
+undo:
+  method: none
+idempotency_key_field: branch
+required_capabilities:
+  - git.push_force

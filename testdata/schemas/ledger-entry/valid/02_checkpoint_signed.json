@@ -1,0 +1,21 @@
+{
+  "seq": 10,
+  "run_id": "run-001",
+  "kind": "checkpoint",
+  "action_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "decision": "none",
+  "policy_version": "1.0.0",
+  "prev_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "hash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "signature": {
+    "algorithm": "ed25519",
+    "key_id": "daemon-key-01",
+    "value": "ZmFrZS1lZDI1NTE5LXNpZ25hdHVyZS1iYXNlNjQ="
+  },
+  "redacted_payload": {
+    "checkpoint_seq": 10
+  },
+  "timestamps": {
+    "recorded_at": "2026-11-28T01:05:00Z"
+  }
+}

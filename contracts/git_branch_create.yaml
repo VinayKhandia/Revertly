@@ -1,0 +1,12 @@
+name: git_branch_create
+version: 1.0.0
+inputs_schema:
+  type: object
+effect_class: reversible
+preview:
+  method: summary
+undo:
+  method: restore_snapshot
+idempotency_key_field: branch
+required_capabilities:
+  - git.write

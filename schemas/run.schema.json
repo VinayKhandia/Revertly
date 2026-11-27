@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://revertly.dev/schemas/run.schema.json",
+  "title": "Revertly Run",
+  "description": "Transactional agent run state, isolated workspace metadata, and state hashes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "state",
+    "snapshot_id",
+    "workspace_path",
+    "pre_run_state_hash",
+    "budget_used"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "state": {
+      "type": "string",
+      "enum": ["begun", "executing", "awaiting_approval", "committed", "rolled_back", "failed"]
+    },
+    "snapshot_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "workspace_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "pre_run_state_hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "post_rollback_state_hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "budget_used": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["actions", "external_effects"],
+      "properties": {
+        "actions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "external_effects": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cost_usd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

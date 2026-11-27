@@ -1,0 +1,35 @@
+# Binaries and build outputs
+/bin/
+*.exe
+*.out
+*.test
+coverage.txt
+
+# Local Revertly state and SQLite artifacts
+.revertly/
+*.db
+*.db-wal
+*.db-shm
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node / TypeScript / Console
+node_modules/
+dist/
+build/
+.vite/
+playwright-report/
+test-results/
+
+# OS & Editors
+.DS_Store
+.idea/
+.vscode/
+*.swp

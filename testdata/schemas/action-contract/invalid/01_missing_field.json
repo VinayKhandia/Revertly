@@ -1,0 +1,16 @@
+{
+  "name": "workspace.edit_file",
+  "version": "1.0.0",
+  "inputs_schema": {
+    "type": "object"
+  },
+  "preview": {
+    "method": "diff"
+  },
+  "undo": {
+    "method": "restore_snapshot"
+  },
+  "required_capabilities": [
+    "workspace.write"
+  ]
+}

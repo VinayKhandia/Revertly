@@ -1,0 +1,19 @@
+{
+  "name": "github.post_comment",
+  "version": "0.1.0-alpha.1",
+  "inputs_schema": {
+    "type": "object"
+  },
+  "effect_class": "compensatable",
+  "preview": {
+    "method": "dry_run"
+  },
+  "undo": {
+    "method": "compensate",
+    "compensation_action": "github.delete_comment"
+  },
+  "idempotency_key_field": "nonce",
+  "required_capabilities": [
+    "github.issue.write"
+  ]
+}

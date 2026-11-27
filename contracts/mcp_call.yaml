@@ -1,0 +1,11 @@
+name: mcp_call
+version: 1.0.0
+inputs_schema:
+  type: object
+effect_class: unknown
+preview:
+  method: none
+undo:
+  method: none
+required_capabilities:
+  - mcp.invoke

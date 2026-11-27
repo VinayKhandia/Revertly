@@ -1,0 +1,7 @@
+{
+  "version": "1.0.0",
+  "mode": "enforce",
+  "layer": "org",
+  "default_decision": "deny",
+  "rules": []
+}

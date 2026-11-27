@@ -1,0 +1,18 @@
+{
+  "tool": "github.fetch_issue",
+  "params": {
+    "repo": "org/repo",
+    "issue_number": 42
+  },
+  "principal": {
+    "id": "operator-1",
+    "kind": "human",
+    "role": "maintainer"
+  },
+  "run_id": "run-003",
+  "provenance": "untrusted_external",
+  "capabilities_requested": [
+    "github.read"
+  ],
+  "timestamp": "2026-11-28T01:02:00Z"
+}

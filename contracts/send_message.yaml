@@ -1,0 +1,12 @@
+name: send_message
+version: 1.0.0
+inputs_schema:
+  type: object
+effect_class: deferrable
+preview:
+  method: summary
+undo:
+  method: drop_outbox
+idempotency_key_field: recipient
+required_capabilities:
+  - comms.send

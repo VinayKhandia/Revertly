@@ -1,0 +1,32 @@
+{
+  "name": "github.open_pr",
+  "version": "1.2.0",
+  "inputs_schema": {
+    "type": "object",
+    "required": [
+      "title",
+      "branch"
+    ],
+    "properties": {
+      "title": {
+        "type": "string"
+      },
+      "branch": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": false
+  },
+  "effect_class": "deferrable",
+  "preview": {
+    "method": "summary",
+    "template": "Open PR {{title}} from {{branch}}"
+  },
+  "undo": {
+    "method": "drop_outbox"
+  },
+  "idempotency_key_field": "branch",
+  "required_capabilities": [
+    "github.pr.create"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "id": "run-003",
+  "state": "rolled_back",
+  "snapshot_id": "snap-003",
+  "workspace_path": "/tmp/revertly/wt/run-003",
+  "pre_run_state_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "post_rollback_state_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "budget_used": {
+    "actions": 5,
+    "external_effects": 0
+  }
+}

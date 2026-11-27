@@ -1,0 +1,12 @@
+name: edit_file
+version: 1.0.0
+inputs_schema:
+  type: object
+effect_class: reversible
+preview:
+  method: diff
+undo:
+  method: restore_snapshot
+idempotency_key_field: path
+required_capabilities:
+  - workspace.write

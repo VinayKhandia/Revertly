@@ -1,0 +1,17 @@
+{
+  "scope_paths": "internal/**",
+  "plan_id": "plan-42",
+  "budget": {
+    "max_actions": 50,
+    "max_external_effects": 2
+  },
+  "expiry": "2026-12-01T00:00:00Z",
+  "principal": {
+    "id": "coder-1",
+    "kind": "agent"
+  },
+  "issued_by": {
+    "id": "vinay",
+    "kind": "human"
+  }
+}

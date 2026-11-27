@@ -1,0 +1,14 @@
+{
+  "tool": "read_file",
+  "params": {
+    "path": "internal/policy/eval.go"
+  },
+  "principal": {
+    "id": "reviewer-1",
+    "kind": "agent"
+  },
+  "run_id": "run-002",
+  "provenance": "repo_content",
+  "capabilities_requested": [],
+  "timestamp": "2026-11-28T01:01:00+05:30"
+}

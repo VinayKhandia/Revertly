@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://revertly.dev/schemas/ledger-entry.schema.json",
+  "title": "Revertly Ledger Entry",
+  "description": "Append-only, hash-chained, secret-redacted ledger record.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "seq",
+    "run_id",
+    "kind",
+    "action_digest",
+    "decision",
+    "policy_version",
+    "prev_hash",
+    "hash",
+    "redacted_payload",
+    "timestamps"
+  ],
+  "properties": {
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["intent", "result", "checkpoint", "recovery", "alert", "egress", "approval"]
+    },
+    "action_digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "decision": {
+      "type": "string",
+      "enum": ["allow", "ask", "deny", "none"]
+    },
+    "policy_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "prev_hash": {
+      "type": "string",
+      "pattern": "^(sha256:[0-9a-f]{64}|genesis)$"
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algorithm", "key_id", "value"],
+      "properties": {
+        "algorithm": {
+          "type": "string",
+          "enum": ["ed25519"]
+        },
+        "key_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "redacted_payload": {
+      "type": "object"
+    },
+    "timestamps": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["recorded_at"],
+      "properties": {
+        "recorded_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "action_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    }
+  }
+}

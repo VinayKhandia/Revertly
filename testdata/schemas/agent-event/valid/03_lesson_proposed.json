@@ -1,0 +1,14 @@
+{
+  "kind": "lesson_proposed",
+  "run_id": "run-001",
+  "trace_id": "trace-003",
+  "from_agent": {
+    "id": "critic-1",
+    "role": "retrospective"
+  },
+  "payload": {
+    "proposal_id": "les-01",
+    "rule": "deny unpinned curl"
+  },
+  "timestamp": "2026-11-28T01:05:00Z"
+}

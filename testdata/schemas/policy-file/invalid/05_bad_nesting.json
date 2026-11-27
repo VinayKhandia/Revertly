@@ -1,0 +1,16 @@
+{
+  "version": "1.0.0",
+  "mode": "enforce",
+  "layer": "repo",
+  "default_decision": "deny",
+  "unknown_handling": "deny",
+  "rules": [
+    {
+      "id": "r1",
+      "description": "Missing reason and unknown key",
+      "when": "true",
+      "decision": "deny",
+      "unknown_rule_key": 1
+    }
+  ]
+}

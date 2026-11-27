@@ -1,0 +1,11 @@
+name: web_fetch
+version: 1.0.0
+inputs_schema:
+  type: object
+effect_class: reversible
+preview:
+  method: summary
+undo:
+  method: restore_snapshot
+required_capabilities:
+  - egress.http

@@ -1,0 +1,14 @@
+{
+  "tool": "bash",
+  "params": {
+    "command": "ls"
+  },
+  "principal": {
+    "id": "coder-1",
+    "kind": "agent"
+  },
+  "run_id": "run-001",
+  "provenance": "user_instruction",
+  "capabilities_requested": "workspace.exec",
+  "timestamp": "2026-11-28T01:00:00Z"
+}

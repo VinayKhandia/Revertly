@@ -1,0 +1,13 @@
+{
+  "id": "run-002",
+  "state": "awaiting_approval",
+  "snapshot_id": "snap-002",
+  "workspace_path": "/tmp/revertly/wt/run-002",
+  "pre_run_state_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "budget_used": {
+    "actions": 14,
+    "external_effects": 2,
+    "cost_usd": 0.35,
+    "duration_ms": 8420
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "kind": "shell_bypass",
+  "run_id": "run-001",
+  "trace_id": "trace-001",
+  "from_agent": {
+    "id": "reviewer-1",
+    "role": "reviewer"
+  },
+  "payload": {},
+  "timestamp": "2026-11-28T01:00:00Z"
+}

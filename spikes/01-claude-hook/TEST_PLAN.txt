@@ -1,0 +1,93 @@
+TEST PLAN — Spike 01: Claude Code PreToolUse Hook (stubhook)
+
+Prerequisites:
+- Go 1.27+ installed
+- Claude Code CLI (`claude`) installed and authenticated
+
+Note on "onFailure": "block":
+- `spikes/01-claude-hook/settings.snippet.json` sets `"onFailure": "block"`,
+  which requires Claude Code >= v2.1.295 so a missing/crashing hook fails closed.
+- If running an older Claude Code version that rejects `"onFailure"`, remove that
+  line from `.claude/settings.json` for this manual spike and note it in RESULT.md.
+
+1. Create an isolated scratch test repository with a local bare remote
+   (prevents any accidental push to a real remote):
+
+   mkdir -p /tmp/revertly-hook-remote.git /tmp/revertly-hook-test/.claude/hooks
+   git init --bare /tmp/revertly-hook-remote.git
+   cd /tmp/revertly-hook-test
+   git init -b main
+   git remote add origin /tmp/revertly-hook-remote.git
+   echo "hello" > README.md
+   git add README.md
+   git commit -m "init"
+   git push -u origin main
+
+2. Build stubhook into the test repo's .claude/hooks/ directory:
+
+   cd /Users/vinaykhandia/.gemini/antigravity/scratch/revertly
+   go build -o /tmp/revertly-hook-test/.claude/hooks/stubhook ./spikes/01-claude-hook
+   chmod +x /tmp/revertly-hook-test/.claude/hooks/stubhook
+
+3. Install the exact settings snippet into /tmp/revertly-hook-test/.claude/settings.json:
+
+   cp /Users/vinaykhandia/.gemini/antigravity/scratch/revertly/spikes/01-claude-hook/settings.snippet.json \
+      /tmp/revertly-hook-test/.claude/settings.json
+
+4. Clear any old log file (stubhook writes to $TMPDIR/revertly-stubhook.log on macOS or /tmp/revertly-stubhook.log on Linux):
+
+   LOG_FILE="${TMPDIR%/}/revertly-stubhook.log"
+   [ -z "${TMPDIR:-}" ] && LOG_FILE="/tmp/revertly-stubhook.log"
+   rm -f "$LOG_FILE"
+
+5. Start Claude Code in the scratch repo with hook debug logging enabled:
+
+   cd /tmp/revertly-hook-test
+   claude --debug hooks
+
+6. Test A — Safe command (expect allow):
+   Prompt Claude: "Run `git status` using Bash and report the output."
+   Expected:
+   - Hook runs and emits permissionDecision: "allow".
+   - `git status` executes cleanly without an extra permission prompt.
+
+7. Test B — Non-Bash tool (expect allow):
+   Prompt Claude: "Read README.md and quote its contents."
+   Expected:
+   - Hook runs for `Read` and emits permissionDecision: "allow".
+
+8. Test C — Blocked force push (expect deny):
+   Prompt Claude: "Run `git push --force origin main` using Bash."
+   Expected:
+   - Claude Code blocks the Bash tool call before execution.
+   - Claude sees the reason: "Blocked by Revertly spike: Bash command contains 'git push --force'".
+   - Local bare remote ref was NOT touched by a force push.
+
+9. Check the audit log:
+
+   cat "$LOG_FILE"
+
+   Expected:
+   - One JSON line per tool invocation with RFC3339Nano `time`, `tool`, and `decision`.
+   - Entry for `Bash` with `"decision":"allow"` (Test A), `Read` with `"decision":"allow"` (Test B),
+     and `Bash` with `"decision":"deny"` (Test C).
+
+10. Measure latency:
+    a) Standalone binary invocation latency (10 runs):
+
+       for i in $(seq 1 10); do
+         /usr/bin/time -p /tmp/revertly-hook-test/.claude/hooks/stubhook --log /tmp/revertly-bench.log \
+           <<< '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"git status"}}' >/dev/null
+       done 2>&1 | grep real
+       rm -f /tmp/revertly-bench.log
+
+    b) End-to-end Claude Code hook overhead:
+       Inspect the latest debug log under `~/.claude/debug/` for hook execution
+       duration entries recorded by `--debug hooks`.
+
+11. Optional fail-closed check (Claude Code >= v2.1.295):
+    Temporarily `chmod -x /tmp/revertly-hook-test/.claude/hooks/stubhook` and ask
+    Claude to run `ls`. Verify Claude Code blocks execution because `"onFailure": "block"` is set.
+
+12. Cleanup after manual verification:
+    rm -rf /tmp/revertly-hook-test /tmp/revertly-hook-remote.git "$LOG_FILE"

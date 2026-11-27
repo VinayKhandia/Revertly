@@ -1,0 +1,61 @@
+TEST PLAN — Spike 02: Antigravity Stdio MCP Server (stubmcp)
+
+1. Build stubmcp binary:
+
+   cd /Users/vinaykhandia/.gemini/antigravity/scratch/revertly
+   go build -o bin/stubmcp ./spikes/02-mcp-antigravity
+   chmod +x bin/stubmcp
+
+2. Clear any prior log file:
+
+   rm -f /tmp/revertly-stubmcp.log
+
+3. Add the snippet from spikes/02-mcp-antigravity/mcp_config.snippet.json into
+   Antigravity's MCP configuration:
+   - Workspace-scoped (recommended for this spike):
+     <workspace>/.agents/mcp_config.json
+   - Or global (all workspaces):
+     ~/.gemini/config/mcp_config.json
+     (In Antigravity IDE: "..." -> MCP Servers -> Manage MCP Servers -> View raw config)
+
+   Note: Merge the "revertly-stubmcp" entry into the existing "mcpServers" object
+   if mcp_config.json already exists.
+
+4. Reload / verify server registration in Antigravity:
+   - Antigravity CLI: run `/mcp` and verify `revertly-stubmcp` shows active with
+     tools `echo` and `fake_delete`.
+   - Antigravity App: Customizations -> Installed -> MCP Servers -> More actions (⋮)
+     -> Restart (if needed) and confirm tools are listed.
+   - Antigravity IDE: "..." -> MCP Servers -> verify `revertly-stubmcp` is connected.
+
+5. Call `echo` from a prompt:
+   Prompt: "Call the `echo` MCP tool on `revertly-stubmcp` with message `hello revertly`."
+   Expected: Tool returns `hello revertly`.
+
+6. Call `fake_delete` from a prompt:
+   Prompt: "Call the `fake_delete` MCP tool on `revertly-stubmcp` with target `demo-file.txt`."
+   Expected: Tool returns `would delete demo-file.txt` (and no file is modified/deleted).
+
+7. Inspect the tools/call log:
+
+   cat /tmp/revertly-stubmcp.log
+
+   Expected: Two JSONL rows showing `"method":"tools/call"` for `"tool":"echo"`
+   and `"tool":"fake_delete"`.
+
+8. Cleanup after manual verification:
+   Remove `"revertly-stubmcp"` from mcp_config.json and delete `/tmp/revertly-stubmcp.log`.
+
+--------------------------------------------------------------------------------
+MANUAL OBSERVATION QUESTION (Fill in after testing):
+
+Question: does Antigravity expose any pre-tool hook?
+Answer:   [ ] Yes   [ ] No   [ ] Partial (specify below)
+
+Observed behavior / notes (e.g., whether ~/.gemini/config/hooks.json or
+.agents/hooks.json PreToolUse fires for MCP tool calls in addition to
+built-in tools like run_command):
+
+________________________________________________________________________________
+________________________________________________________________________________
+________________________________________________________________________________

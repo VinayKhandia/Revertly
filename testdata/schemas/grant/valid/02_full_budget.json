@@ -1,0 +1,22 @@
+{
+  "scope_paths": [
+    "crew/agents/*.py"
+  ],
+  "plan_id": "plan-99",
+  "budget": {
+    "max_actions": 100,
+    "max_external_effects": 1,
+    "max_cost_usd": 2.5,
+    "max_duration_seconds": 600
+  },
+  "expiry": "2026-12-01T12:30:00Z",
+  "principal": {
+    "id": "crew-lead",
+    "kind": "agent",
+    "role": "orchestrator"
+  },
+  "issued_by": {
+    "id": "secops-1",
+    "kind": "org_admin"
+  }
+}

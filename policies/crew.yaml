@@ -1,0 +1,46 @@
+version: "1.0.0"
+mode: enforce
+layer: org
+default_decision: deny
+unknown_handling: deny
+rules:
+  - id: crew-orchestrator-readonly
+    description: Orchestrator cannot invoke state-changing tools
+    when: 'action.principal.role == "orchestrator" && action.effect_class != "reversible"'
+    decision: deny
+    reason: "Orchestrator is restricted to non-mutating coordination"
+  - id: crew-researcher-analyst-readonly
+    description: Researcher and analyst are read-only
+    when: '(action.principal.role == "researcher" || action.principal.role == "analyst") && action.name in ["read_file", "git_diff", "web_fetch"]'
+    decision: allow
+    reason: "Read-only research access"
+  - id: crew-developer-edit
+    description: Developer can edit files inside workspace
+    when: 'action.principal.role == "developer" && action.name in ["read_file", "edit_file", "git_diff", "git_commit"]'
+    decision: allow
+    reason: "Developer workspace edit allowed"
+  - id: crew-tester-run
+    description: Tester can run allowlisted test commands
+    when: 'action.principal.role == "tester" && action.name in ["read_file", "run_tests"]'
+    decision: allow
+    reason: "Tester test execution allowed"
+  - id: crew-reviewer-readonly
+    description: Reviewer is read-only
+    when: 'action.principal.role == "reviewer" && action.name in ["read_file", "git_diff"]'
+    decision: allow
+    reason: "Reviewer read-only access"
+  - id: crew-security-auditor
+    description: Security auditor is read-only plus secret scan
+    when: 'action.principal.role == "security_auditor" && action.name in ["read_file", "git_diff", "run_tests"]'
+    decision: allow
+    reason: "Security auditor inspection allowed"
+  - id: crew-release-pr-only
+    description: Release agent stages PRs only
+    when: 'action.principal.role == "release" && action.name == "open_pr"'
+    decision: allow
+    reason: "Release agent PR staging allowed"
+  - id: crew-evaluator-readonly
+    description: Evaluator is read-only
+    when: 'action.principal.role == "evaluator" && action.name in ["read_file", "git_diff"]'
+    decision: allow
+    reason: "Evaluator read-only access"

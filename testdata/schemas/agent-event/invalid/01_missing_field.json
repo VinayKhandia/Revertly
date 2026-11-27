@@ -1,0 +1,12 @@
+{
+  "kind": "agent_status",
+  "run_id": "run-001",
+  "from_agent": {
+    "id": "reviewer-1",
+    "role": "reviewer"
+  },
+  "payload": {
+    "status": "idle"
+  },
+  "timestamp": "2026-11-28T01:00:00Z"
+}

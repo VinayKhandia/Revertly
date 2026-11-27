@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://revertly.dev/schemas/action-contract.schema.json",
+  "title": "Revertly Action Contract",
+  "description": "Contract declaring inputs, effect class, preview, undo/compensation, and required capabilities.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "version",
+    "inputs_schema",
+    "effect_class",
+    "preview",
+    "undo",
+    "required_capabilities"
+  ],
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([+-][0-9A-Za-z.-]+)?$"
+    },
+    "inputs_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "object"
+        },
+        "properties": {
+          "type": "object"
+        },
+        "required": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": {
+          "type": "boolean"
+        }
+      }
+    },
+    "effect_class": {
+      "type": "string",
+      "enum": ["reversible", "deferrable", "compensatable", "irreversible", "unknown"]
+    },
+    "preview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method"],
+      "properties": {
+        "method": {
+          "type": "string",
+          "enum": ["diff", "summary", "dry_run", "none"]
+        },
+        "template": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "undo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method"],
+      "properties": {
+        "method": {
+          "type": "string",
+          "enum": ["restore_snapshot", "drop_outbox", "compensate", "none"]
+        },
+        "compensation_action": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "idempotency_key_field": {
+      "type": "string",
+      "minLength": 1
+    },
+    "required_capabilities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  }
+}

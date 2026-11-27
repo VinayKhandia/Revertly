@@ -1,0 +1,16 @@
+{
+  "version": "1.0.0",
+  "mode": "enforce",
+  "layer": "org",
+  "default_decision": "deny",
+  "unknown_handling": "deny",
+  "rules": [
+    {
+      "id": "allow-go-test",
+      "description": "Allow running go test in workspace",
+      "when": "action.tool == 'go_test'",
+      "decision": "allow",
+      "reason": "Read-only test execution inside isolated workspace"
+    }
+  ]
+}

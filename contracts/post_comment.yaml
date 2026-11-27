@@ -1,0 +1,13 @@
+name: post_comment
+version: 1.0.0
+inputs_schema:
+  type: object
+effect_class: compensatable
+preview:
+  method: dry_run
+undo:
+  method: compensate
+  compensation_action: delete_comment
+idempotency_key_field: target_id
+required_capabilities:
+  - github.comment

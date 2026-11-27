@@ -1,0 +1,17 @@
+{
+  "seq": 11,
+  "run_id": "run-001",
+  "kind": "egress",
+  "action_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "decision": "deny",
+  "policy_version": "1.0.0",
+  "prev_hash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "redacted_payload": {
+    "host": "evil.example",
+    "token": "[REDACTED]"
+  },
+  "timestamps": {
+    "recorded_at": "2026-11-28T01:06:00Z"
+  }
+}

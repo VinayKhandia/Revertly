@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://revertly.dev/schemas/action.schema.json",
+  "title": "Revertly Action",
+  "description": "Normalized action invocation submitted to policy evaluation and the ledger.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "tool",
+    "params",
+    "principal",
+    "run_id",
+    "provenance",
+    "capabilities_requested",
+    "timestamp"
+  ],
+  "properties": {
+    "tool": {
+      "type": "string",
+      "minLength": 1
+    },
+    "params": {
+      "type": "object"
+    },
+    "principal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["agent", "human", "system"]
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "provenance": {
+      "type": "string",
+      "enum": ["user_instruction", "repo_content", "untrusted_external"]
+    },
+    "capabilities_requested": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

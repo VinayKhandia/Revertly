@@ -1,0 +1,13 @@
+{
+  "kind": "agent_status",
+  "run_id": "run-001",
+  "trace_id": "trace-002",
+  "from_agent": {
+    "id": "reviewer-1",
+    "role": "reviewer"
+  },
+  "payload": {
+    "status": "waiting_for_approval"
+  },
+  "timestamp": "2026-11-28T01:02:00Z"
+}

@@ -1,0 +1,15 @@
+{
+  "seq": 1,
+  "run_id": "run-001",
+  "kind": "checkpoint",
+  "action_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "decision": "none",
+  "policy_version": "1.0.0",
+  "prev_hash": "genesis",
+  "hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "redacted_payload": {},
+  "timestamps": {
+    "recorded_at": "2026-11-28T01:00:00Z",
+    "extra_ts": "2026-11-28T01:00:00Z"
+  }
+}

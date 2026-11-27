@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "revertly-stubmcp": {
+      "command": "/Users/vinaykhandia/.gemini/antigravity/scratch/revertly/bin/stubmcp",
+      "args": ["--log", "/tmp/revertly-stubmcp.log"]
+    }
+  }
+}

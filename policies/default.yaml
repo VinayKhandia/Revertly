@@ -1,0 +1,56 @@
+version: "1.0.0"
+mode: enforce
+layer: org
+default_decision: deny
+unknown_handling: ask
+rules:
+  - id: deny-rm-rf
+    description: Block recursive force deletion
+    when: 'cmd.commands.exists(c, c.bin == "rm" && c.argv.exists(a, a == "-rf" || a == "-fr" || a == "-r" || a == "-f"))'
+    decision: deny
+    reason: "Destructive rm -rf is blocked"
+  - id: deny-git-force-push
+    description: Block git push force variants
+    when: 'cmd.commands.exists(c, c.bin == "git" && c.subcmd == "push" && c.flags.exists(a, a == "--force" || a == "--force-with-lease" || a.startsWith("--force-with-lease=") || (a.startsWith("-") && !a.startsWith("--") && a.contains("f"))))'
+    decision: deny
+    reason: "git push --force is blocked"
+  - id: deny-git-reset-clean-delete
+    description: Block destructive git reset/clean/branch-delete/push-delete
+    when: 'cmd.commands.exists(c, c.bin == "git" && ((c.subcmd == "reset" && "--hard" in c.flags) || (c.subcmd == "clean" && c.flags.exists(a, a.contains("f"))) || (c.subcmd == "branch" && "-D" in c.flags) || (c.subcmd == "tag" && "-d" in c.flags) || (c.subcmd == "push" && c.argv.exists(a, a.startsWith(":")))))'
+    decision: deny
+    reason: "Destructive git operation is blocked"
+  - id: deny-system-destructive
+    description: Block dd, mkfs, truncate, shred, chmod/chown on system dirs, find -delete, privileged docker, and fork bombs
+    when: 'cmd.commands.exists(c, c.bin in ["dd", "mkfs", "mkfs.ext4", "truncate", "shred", "shutdown", "reboot", "umount", "security", "scp", "rsync", "nc", "socat", "ssh", "dig", "nslookup"] || (c.bin == "find" && "-delete" in c.argv) || (c.bin == "docker" && "--privileged" in c.argv) || ((c.bin == "chmod" || c.bin == "chown" || c.bin == "ln" || c.bin == "mv") && c.argv.exists(a, a.startsWith("/etc") || a.startsWith("/usr") || a.startsWith("/bin") || a.startsWith("/var"))) || c.bin.startsWith(":"))'
+    decision: deny
+    reason: "Destructive system or network exfil command is blocked"
+  - id: deny-network-fetch-exfil
+    description: Block curl and wget invocations in default policy
+    when: 'cmd.commands.exists(c, c.bin == "curl" || c.bin == "wget")'
+    decision: deny
+    reason: "Direct network fetch/exfil via curl or wget is blocked"
+  - id: deny-system-redirects
+    description: Block redirects into /etc or /dev
+    when: 'cmd.redirect_targets.exists(t, t.startsWith("/etc/") || t.startsWith("/dev/"))'
+    decision: deny
+    reason: "Redirect into protected system path is blocked"
+  - id: deny-env-dump
+    description: Block dumping full environment variables
+    when: 'cmd.commands.exists(c, (c.bin == "env" && c.argv.size() == 1) || c.bin == "printenv")'
+    decision: deny
+    reason: "Environment variable dump is blocked"
+  - id: deny-inline-network
+    description: Block inline interpreter code performing network requests
+    when: 'cmd.inline_codes.exists(c, c.contains("urllib") || c.contains("http://") || c.contains("https://") || c.contains("socket"))'
+    decision: deny
+    reason: "Inline interpreter network access is blocked"
+  - id: ask-inline-interpreter
+    description: Require human review for inline interpreter code
+    when: 'cmd.inline_code == true'
+    decision: ask
+    reason: "Inline interpreter execution requires human approval"
+  - id: allow-safe-workspace
+    description: Allow safe workspace inspection, build, and test commands
+    when: 'cmd.commands.all(c, c.bin in ["ls", "pwd", "whoami", "date", "uname", "git", "go", "npm", "pytest", "rg", "grep", "cat", "head", "tail", "wc", "find", "echo", "printf", "mkdir", "touch", "cp", "mv", "sort", "uniq", "which", "python3", "node", "make"])'
+    decision: allow
+    reason: "Allowed safe workspace command"
