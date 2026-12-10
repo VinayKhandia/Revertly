@@ -188,6 +188,19 @@ func (s *Store) AppendResult(ctx context.Context, intentSeq int64, outcome, rawP
 	return s.appendKind(ctx, "result", intentSeq, "result", outcome, outcome, rawPayload)
 }
 
+// AppendEvent appends a typed lifecycle, recovery, approval, or alert entry into the hash chain.
+func (s *Store) AppendEvent(ctx context.Context, kind, toolName, decision, reason, rawPayload string) (Entry, error) {
+	if strings.TrimSpace(kind) == "" {
+		return Entry{}, errors.New("ledger entry kind is required")
+	}
+	return s.appendKind(ctx, kind, 0, toolName, decision, reason, rawPayload)
+}
+
+// AppendRecovery writes a crash-recovery entry linked to intentSeq into the hash-chained ledger.
+func (s *Store) AppendRecovery(ctx context.Context, intentSeq int64, toolName, decision, reason, rawPayload string) (Entry, error) {
+	return s.appendKind(ctx, "recovery", intentSeq, toolName, decision, reason, rawPayload)
+}
+
 func (s *Store) appendKind(ctx context.Context, kind string, intentSeq int64, toolName, decision, reason, rawPayload string) (Entry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -265,7 +278,7 @@ func (s *Store) List(ctx context.Context) ([]Entry, error) {
 	return s.backend.GetEntries(ctx, 1, 0)
 }
 
-// Unfinished returns intent entries that do not have a corresponding result entry.
+// Unfinished returns intent entries that do not have a corresponding result or recovery entry.
 func (s *Store) Unfinished(ctx context.Context) ([]Entry, error) {
 	entries, err := s.backend.GetEntries(ctx, 1, 0)
 	if err != nil {
@@ -273,7 +286,7 @@ func (s *Store) Unfinished(ctx context.Context) ([]Entry, error) {
 	}
 	finished := make(map[int64]bool)
 	for _, e := range entries {
-		if e.Kind == "result" && e.IntentSeq > 0 {
+		if (e.Kind == "result" || e.Kind == "recovery") && e.IntentSeq > 0 {
 			finished[e.IntentSeq] = true
 		}
 	}

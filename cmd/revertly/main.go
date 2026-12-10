@@ -19,9 +19,13 @@ import (
 	"github.com/your-org/revertly/internal/action"
 	"github.com/your-org/revertly/internal/cmdparse"
 	"github.com/your-org/revertly/internal/contracts"
+	"github.com/your-org/revertly/internal/executor"
 	"github.com/your-org/revertly/internal/hook"
 	"github.com/your-org/revertly/internal/ledger"
+	"github.com/your-org/revertly/internal/outbox"
 	"github.com/your-org/revertly/internal/policy"
+	"github.com/your-org/revertly/internal/run"
+	"github.com/your-org/revertly/internal/store"
 )
 
 // Build metadata populated at link time via -ldflags.
@@ -85,9 +89,12 @@ func newRootCmd(info buildInfo) *cobra.Command {
 		newDaemonCmd(),
 		newHookCmd(),
 		newDecideCmd(),
+		newEgressCmd(),
 		newLogCmd(),
 		newVerifyCmd(),
 		newPolicyCmd(),
+		newReconcileCmd(),
+		newRunCmd(),
 	)
 	return rootCmd
 }
@@ -156,7 +163,7 @@ rules:
 }
 
 func newDaemonCmd() *cobra.Command {
-	var stateDir, contractsDir, policyPath string
+	var stateDir, configPath, contractsDir, policyPath string
 	cmd := &cobra.Command{
 		Use:   "daemon",
 		Short: "Run the Revertly kernel daemon over a Unix domain socket",
@@ -173,11 +180,26 @@ func newDaemonCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("load signing key: %w", err)
 			}
-			store, err := ledger.Open(dbPath, ledger.WithSigningKey(privKey))
+			st, err := store.OpenSQLite(dbPath)
+			if err != nil {
+				return fmt.Errorf("open store: %w", err)
+			}
+			defer func() { _ = st.Close() }()
+
+			lg, err := ledger.New(st, ledger.WithSigningKey(privKey))
 			if err != nil {
 				return fmt.Errorf("open ledger: %w", err)
 			}
-			defer func() { _ = store.Close() }()
+
+			runner := executor.NewDefaultRunner(executor.NewFakeForgeProvider(st), executor.NewLogMessagingProvider(), nil)
+			ob, err := outbox.New(st, lg, runner)
+			if err != nil {
+				return fmt.Errorf("init outbox: %w", err)
+			}
+
+			if err := runStartupReconcile(cmd.Context(), cmd, stateDir, configPath, st, lg, ob); err != nil {
+				return err
+			}
 
 			reg, _ := contracts.LoadDir(contractsDir)
 			var eng *policy.Engine
@@ -199,11 +221,12 @@ func newDaemonCmd() *cobra.Command {
 
 			return hook.ServeUnix(ctx, sockPath, func(callCtx context.Context, req hook.EvaluateRequest) (hook.EvaluateResponse, error) {
 				res := evaluatePipeline(reg, eng, req.ToolName, req.ToolInput)
-				entry, appendErr := store.AppendIntent(callCtx, req.ToolName, string(res.Decision), res.Reason, string(req.ToolInput))
+				entry, appendErr := lg.AppendIntent(callCtx, req.ToolName, string(res.Decision), res.Reason, string(req.ToolInput))
 				if appendErr != nil {
 					return hook.EvaluateResponse{Decision: "deny", Reason: "ledger write failed (fail closed)"}, nil
 				}
-				_, _ = store.AppendResult(callCtx, entry.Seq, string(res.Decision), res.Reason)
+				run.InjectTestFault(callCtx, run.FaultAfterIntent, extractRunIDRaw(req.ToolInput))
+				_, _ = lg.AppendResult(callCtx, entry.Seq, string(res.Decision), res.Reason)
 				return hook.EvaluateResponse{
 					Decision:  string(res.Decision),
 					Reason:    res.Reason,
@@ -214,6 +237,7 @@ func newDaemonCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&stateDir, "state-dir", defaultStateDir(), "Revertly state directory")
+	cmd.Flags().StringVar(&configPath, "config", "", "Optional Revertly config.yaml path")
 	cmd.Flags().StringVar(&contractsDir, "contracts", "contracts", "Action contracts directory")
 	cmd.Flags().StringVar(&policyPath, "policy", "", "Optional YAML policy file (falls back to Phase 0 rule if unset)")
 	return cmd

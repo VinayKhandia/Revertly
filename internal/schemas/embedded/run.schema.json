@@ -20,7 +20,7 @@
     },
     "state": {
       "type": "string",
-      "enum": ["begun", "executing", "awaiting_approval", "committed", "rolled_back", "failed"]
+      "enum": ["begun", "executing", "awaiting_approval", "needs_review", "committed", "rolled_back", "rolled_back_unverified", "failed"]
     },
     "snapshot_id": {
       "type": "string",

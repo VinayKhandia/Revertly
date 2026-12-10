@@ -37,6 +37,12 @@ Every direct dependency requires a single-line justification per `AGENTS.md`.
 - `github.com/ncruces/go-strftime`: Time formatting required transitively by `modernc.org/sqlite`.
 - `github.com/remyoudompheng/bigfft`: Large-integer arithmetic required transitively by `modernc.org/sqlite`.
 
+## CLI & Container Tooling (Subprocess / Runtime)
+
+- `docker` CLI via Go `os/exec` argument arrays (`internal/executor/docker`): avoids pulling the large Docker Go SDK dependency tree into `go.mod`, works uniformly across Docker Desktop, Colima, and OrbStack, and keeps container invocation auditable via explicit argument slices without shell string concatenation.
+- `git` CLI via Go `os/exec` argument arrays (`internal/executor/docker`): creates isolated `revertly/run-<id>` worktrees and executes verified `reset --hard` / `clean -fdx` rollbacks against the host object database.
+- `docker/runner.Dockerfile` (`debian:bookworm-slim` + `git`, `bash`, `ripgrep`, `python3`, `python3-pytest`, `nodejs`): minimal non-root sandbox image for offline agent execution.
+
 ## Planned Stack Dependencies (Deferred to Subsequent Phases)
 
 - `httpx` (Python): Timeout-enforced HTTP client for `revertly_sdk` kernel communication.

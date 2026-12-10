@@ -51,9 +51,11 @@ build-all:
 
 test-docker:
 	@if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then \
-		echo "Docker daemon unavailable; skipping Docker-dependent tests."; \
+		echo "Docker daemon unavailable; running unit tests and skipping container tests."; \
+		go test -race -count=1 ./internal/executor/docker ./spikes/04-docker-worktree ./test/acceptance; \
 	else \
-		REVERTLY_TEST_DOCKER=1 go test -race -count=1 -tags=docker ./...; \
+		docker build -t revertly-runner:test -f docker/runner.Dockerfile docker && \
+		REVERTLY_TEST_DOCKER=1 REVERTLY_DOCKER_IMAGE=revertly-runner:test go test -race -count=1 -v ./internal/executor/docker ./spikes/04-docker-worktree ./test/acceptance; \
 	fi
 
 clean:

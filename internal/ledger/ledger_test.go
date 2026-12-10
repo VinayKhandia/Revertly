@@ -156,6 +156,42 @@ func TestConcurrentAppenders(t *testing.T) {
 	}
 }
 
+func TestAppendRecoveryClosesUnfinishedIntentIdempotently(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	s, err := ledger.Open(filepath.Join(t.TempDir(), "recovery.db"), ledger.WithCheckpointInterval(2))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+
+	intent, err := s.AppendIntent(ctx, "Bash", "allow", "exec", `{"run_id":"run-1","command":"ls"}`)
+	if err != nil {
+		t.Fatalf("AppendIntent: %v", err)
+	}
+	unfinished, err := s.Unfinished(ctx)
+	if err != nil || len(unfinished) != 1 || unfinished[0].Seq != intent.Seq {
+		t.Fatalf("expected 1 unfinished intent, got %+v err=%v", unfinished, err)
+	}
+
+	rec, err := s.AppendRecovery(ctx, intent.Seq, intent.ToolName, "unknown_after_crash", "unknown_after_crash: daemon crashed", `{"run_id":"run-1"}`)
+	if err != nil {
+		t.Fatalf("AppendRecovery: %v", err)
+	}
+	if rec.Kind != "recovery" || rec.IntentSeq != intent.Seq || rec.Decision != "unknown_after_crash" {
+		t.Fatalf("unexpected recovery entry: %+v", rec)
+	}
+
+	unfinishedAfter, err := s.Unfinished(ctx)
+	if err != nil || len(unfinishedAfter) != 0 {
+		t.Fatalf("expected recovery entry to resolve Unfinished(), got %+v err=%v", unfinishedAfter, err)
+	}
+	if badSeq, err := s.Verify(ctx); err != nil {
+		t.Fatalf("Verify failed at seq %d: %v", badSeq, err)
+	}
+}
+
 func FuzzRedactor(f *testing.F) {
 	r := ledger.DefaultRedactor{}
 	f.Add("Bearer abc.def.ghi")

@@ -22,3 +22,10 @@
 | T-18 | Implement Spike 04 docker-worktree snapshot/rollback and RESULT.md | backend | done | state hash + rollback pass (0.39s / 0.12s); Docker test skips cleanly |
 | T-19 | Write walking skeleton integration tests first (daemon+hook+policy+ledger) | backend | in_progress | touches internal/{policy,ledger,hook}/*_test.go |
 | T-20 | Implement internal/policy, internal/ledger, revertly daemon/hook, demo/phase0.sh, retro | backend | pending | touches internal/*, cmd/revertly/*, demo/phase0.sh, docs/phase0-retro.md |
+| T-21 | Write docs/specs/phase-2.md, store runs table, internal/run state machine/fakes, revertly run CLI | backend | done | verified make lint, go test -race, build |
+| T-22 | Implement internal/executor/docker, docker/runner.Dockerfile, docs/dependencies.md, make test-docker | backend | done | unit/subprocess tests pass; container tests skip when Docker stopped |
+| T-23 | Implement internal/recovery, docs/architecture/recovery.md, rolled_back_unverified state, CLI rollback output | backend | done | 500-iteration property test + negative backup corruption + make lint test pass |
+| T-24 | Implement internal/outbox, internal/compensation, internal/executor broker/runners, FakeForge, AST import boundary test | backend | done | all -race tests, crash idempotency, LIFO compensations, and import boundary pass |
+| T-25 | Implement internal/egress proxy, Docker internal-network isolation, store rules, CLI command, and egress docs | backend | done | HTTP/CONNECT allowlist, SSRF/DNS rebinding defenses, ledger logging, and CLI allow verified; live Docker curl test skips when daemon stopped |
+| T-26 | Implement startup reconciliation, needs_review, test-only fault injection, reconcile CLI, crash matrix, and SIGKILL kill-at-every-point tests | backend | done | make lint, go test -race -count=1 ./..., make build, and SIGKILL kill tests pass |
+| T-27 | Add Phase 2 CLI helpers (exec/stage/await-approval/prs), demo/phase2.sh, test/acceptance/phase2_test.go, and docs/phase2-retro.md | backend | done | all non-container acceptance tests, lint, race tests, and cross-builds pass; live Docker container runs skip when daemon stopped |

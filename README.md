@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Revertly
 
 Revertly makes AI agent runs transactional: every run executes in an isolated workspace, every action is checked against fail-closed policy, external effects are staged in an outbox for human review, and runs can be rolled back with verified undo.
@@ -25,3 +26,6 @@ make lint test
 ## License
 
 Apache-2.0 — see [LICENSE](LICENSE).
+=======
+# Revertly
+>>>>>>> 0a4c70da4ab22081b87ef2c94521ce98127dfa77
