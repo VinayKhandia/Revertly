@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/your-org/revertly/internal/auth"
 	"github.com/your-org/revertly/internal/recovery"
 	"github.com/your-org/revertly/internal/run"
 )
@@ -39,24 +41,33 @@ const (
 )
 
 var (
+	// ErrTrustBoundaryViolation indicates an executor guard rejected a container launch because
+	// approval credentials or protected ~/.revertly state paths would cross into the container.
+	ErrTrustBoundaryViolation = errors.New("executor trust boundary violation")
+
 	_ run.Executor     = (*Executor)(nil)
 	_ run.DiffExecutor = (*Executor)(nil)
 )
 
 // Config configures the Docker + git worktree Executor.
 type Config struct {
-	StateDir        string
-	Image           string
-	EnvAllowlist    []string
-	DefaultLimits   run.Limits
-	PIDsLimit       int64
-	TmpfsSizeMB     int
-	MaxOutputBytes  int
-	DockerBin       string
-	GitBin          string
-	EgressAllowlist []string
-	EgressProxyURL  string
-	EgressNetwork   string
+	StateDir          string
+	Image             string
+	EnvAllowlist      []string
+	ApprovalToken     string
+	ForbiddenTokens   []string
+	ExposeAgentSocket bool
+	AgentSocketPath   string
+	ExtraMounts       []string
+	DefaultLimits     run.Limits
+	PIDsLimit         int64
+	TmpfsSizeMB       int
+	MaxOutputBytes    int
+	DockerBin         string
+	GitBin            string
+	EgressAllowlist   []string
+	EgressProxyURL    string
+	EgressNetwork     string
 }
 
 // RunMeta captures host-side workspace isolation metadata outside the mounted /work tree.
@@ -124,9 +135,13 @@ func New(cfg Config) (*Executor, error) {
 	allowlist := make(map[string]bool, len(cfg.EnvAllowlist)+4)
 	for _, key := range cfg.EnvAllowlist {
 		k := strings.TrimSpace(key)
-		if k != "" {
-			allowlist[k] = true
+		if k == "" {
+			continue
 		}
+		if isForbiddenEnvKey(k) {
+			return nil, fmt.Errorf("%w: env allowlist cannot include %q", ErrTrustBoundaryViolation, k)
+		}
+		allowlist[k] = true
 	}
 	if len(allowlist) == 0 {
 		for _, k := range []string{"LANG", "LC_ALL", "TERM", "NO_COLOR"} {
@@ -494,6 +509,9 @@ func (e *Executor) BuildRunArgs(ws run.Workspace, containerName string, cmd run.
 	if strings.TrimSpace(containerName) == "" {
 		return nil, errors.New("container name is required")
 	}
+	if err := e.guardContainerLaunch(ws, cmd); err != nil {
+		return nil, err
+	}
 
 	workDirInContainer, err := resolveContainerWorkDir(cmd.Dir)
 	if err != nil {
@@ -570,9 +588,239 @@ func (e *Executor) BuildRunArgs(ws run.Workspace, containerName string, cmd run.
 		}
 	}
 
+	for _, m := range e.cfg.ExtraMounts {
+		trimmedMount := strings.TrimSpace(m)
+		if trimmedMount != "" {
+			args = append(args, "-v", trimmedMount)
+		}
+	}
+	if e.cfg.ExposeAgentSocket && strings.TrimSpace(e.cfg.AgentSocketPath) != "" {
+		absSock, _ := filepath.Abs(strings.TrimSpace(e.cfg.AgentSocketPath))
+		args = append(args, "-v", absSock+":/run/revertly/agent.sock", "-e", "REVERTLY_AGENT_SOCKET=/run/revertly/agent.sock")
+	}
+
 	args = append(args, e.cfg.Image)
 	args = append(args, cmd.Argv...)
 	return args, nil
+}
+
+func (e *Executor) guardContainerLaunch(ws run.Workspace, cmd run.Command) error {
+	if err := e.guardContainerEnv(cmd.Env); err != nil {
+		return err
+	}
+	return e.guardContainerMounts(ws)
+}
+
+func (e *Executor) guardContainerEnv(env []string) error {
+	forbiddenTokens := e.collectForbiddenTokens()
+	for _, kv := range env {
+		key, val, ok := strings.Cut(kv, "=")
+		trimmedKey := strings.TrimSpace(key)
+		if ok && isForbiddenEnvKey(trimmedKey) && e.envAllowlist[trimmedKey] {
+			return fmt.Errorf("%w: forbidden env key %q in allowlist", ErrTrustBoundaryViolation, trimmedKey)
+		}
+		checkVal := kv
+		if ok {
+			checkVal = val
+		}
+		if strings.Contains(checkVal, auth.ApprovalTokenPrefix) {
+			return fmt.Errorf("%w: approval token prefix forbidden in container env", ErrTrustBoundaryViolation)
+		}
+		for _, tok := range forbiddenTokens {
+			if tok == "" {
+				continue
+			}
+			if subtle.ConstantTimeCompare([]byte(checkVal), []byte(tok)) == 1 || (len(tok) >= 4 && strings.Contains(checkVal, tok)) {
+				return fmt.Errorf("%w: approval token secret forbidden in container env", ErrTrustBoundaryViolation)
+			}
+		}
+	}
+	return nil
+}
+
+func (e *Executor) collectForbiddenTokens() []string {
+	var tokens []string
+	add := func(t string) {
+		trimmed := strings.TrimSpace(t)
+		if trimmed != "" {
+			tokens = append(tokens, trimmed)
+		}
+	}
+	add(e.cfg.ApprovalToken)
+	for _, tok := range e.cfg.ForbiddenTokens {
+		add(tok)
+	}
+	add(os.Getenv("REVERTLY_APPROVAL_TOKEN"))
+
+	readRawToken := func(p string) {
+		clean := filepath.Clean(p)
+		// #nosec G703 -- reads controlled stateDir or ~/.revertly approval token paths to block accidental container leaks
+		info, err := os.Lstat(clean)
+		if err != nil || !info.Mode().IsRegular() {
+			return
+		}
+		root, err := os.OpenRoot(filepath.Dir(clean))
+		if err != nil {
+			return
+		}
+		defer func() { _ = root.Close() }()
+		if raw, rErr := root.ReadFile(filepath.Base(clean)); rErr == nil {
+			add(string(raw))
+		}
+	}
+
+	readRawToken(auth.ApprovalTokenPath(e.cfg.StateDir))
+	readRawToken(filepath.Join(e.cfg.StateDir, "approval.token"))
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		readRawToken(auth.ApprovalTokenPath(filepath.Join(home, ".revertly")))
+		readRawToken(filepath.Join(home, ".revertly", "approval.token"))
+	}
+	return tokens
+}
+
+func (e *Executor) guardContainerMounts(ws run.Workspace) error {
+	absWork, err := filepath.Abs(ws.Path)
+	if err != nil {
+		return fmt.Errorf("resolve workspace path: %w", err)
+	}
+	resolvedWork := resolveSymlinkBestEffort(absWork)
+
+	protected := e.protectedRevertlyRoots()
+	allowedWorkDir := filepath.Clean(filepath.Join(e.cfg.StateDir, "runs", ws.RunID, "work"))
+	allowedWorkResolved := resolveSymlinkBestEffort(allowedWorkDir)
+
+	for _, candidate := range []string{absWork, resolvedWork} {
+		for _, root := range protected {
+			if isEqualOrSubpath(candidate, root) && candidate != allowedWorkDir && candidate != allowedWorkResolved {
+				return fmt.Errorf("%w: workspace mount %q overlaps protected Revertly path %q", ErrTrustBoundaryViolation, ws.Path, root)
+			}
+		}
+		if hasDotRevertlySegment(candidate) && candidate != allowedWorkDir && candidate != allowedWorkResolved {
+			return fmt.Errorf("%w: workspace mount %q contains disallowed .revertly path", ErrTrustBoundaryViolation, ws.Path)
+		}
+		if strings.Contains(candidate, "docker.sock") {
+			return fmt.Errorf("%w: docker socket mount forbidden", ErrTrustBoundaryViolation)
+		}
+	}
+
+	for _, rawMount := range e.cfg.ExtraMounts {
+		trimmed := strings.TrimSpace(rawMount)
+		if trimmed == "" {
+			continue
+		}
+		src, dst, ok := strings.Cut(trimmed, ":")
+		if !ok || strings.TrimSpace(src) == "" || strings.TrimSpace(dst) == "" {
+			return fmt.Errorf("%w: malformed container mount %q", ErrTrustBoundaryViolation, rawMount)
+		}
+		if err := e.guardNonRevertlyMountSource(src, "extra mount", protected); err != nil {
+			return err
+		}
+	}
+
+	if e.cfg.ExposeAgentSocket && strings.TrimSpace(e.cfg.AgentSocketPath) != "" {
+		if err := e.guardNonRevertlyMountSource(e.cfg.AgentSocketPath, "agent socket", protected); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Executor) guardNonRevertlyMountSource(src, label string, protected []string) error {
+	absSrc, err := filepath.Abs(strings.TrimSpace(src))
+	if err != nil {
+		return fmt.Errorf("%w: resolve %s path: %w", ErrTrustBoundaryViolation, label, err)
+	}
+	resolvedSrc := resolveSymlinkBestEffort(absSrc)
+	for _, candidate := range []string{absSrc, resolvedSrc} {
+		for _, root := range protected {
+			if isEqualOrSubpath(candidate, root) {
+				return fmt.Errorf("%w: %s path %q references protected Revertly path %q", ErrTrustBoundaryViolation, label, src, root)
+			}
+		}
+		if hasDotRevertlySegment(candidate) {
+			return fmt.Errorf("%w: %s path %q cannot reference .revertly", ErrTrustBoundaryViolation, label, src)
+		}
+		if strings.Contains(candidate, "docker.sock") {
+			return fmt.Errorf("%w: %s cannot mount docker.sock", ErrTrustBoundaryViolation, label)
+		}
+	}
+	return nil
+}
+
+func (e *Executor) protectedRevertlyRoots() []string {
+	var roots []string
+	add := func(p string) {
+		if strings.TrimSpace(p) == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		roots = append(roots, clean)
+		if res := resolveSymlinkBestEffort(clean); res != clean {
+			roots = append(roots, res)
+		}
+	}
+	add(e.cfg.StateDir)
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		add(filepath.Join(home, ".revertly"))
+	}
+	return roots
+}
+
+func resolveSymlinkBestEffort(target string) string {
+	clean := filepath.Clean(target)
+	if res, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(res)
+	}
+	// If leaf doesn't exist yet, resolve deepest existing ancestor.
+	cur := clean
+	var tail []string
+	for cur != "/" && cur != "." {
+		if res, err := filepath.EvalSymlinks(cur); err == nil {
+			out := res
+			for i := len(tail) - 1; i >= 0; i-- {
+				out = filepath.Join(out, tail[i])
+			}
+			return filepath.Clean(out)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+	return clean
+}
+
+func isEqualOrSubpath(candidate, root string) bool {
+	c := filepath.Clean(candidate)
+	r := filepath.Clean(root)
+	if c == r {
+		return true
+	}
+	rel, err := filepath.Rel(r, c)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func hasDotRevertlySegment(p string) bool {
+	for _, seg := range strings.Split(filepath.ToSlash(filepath.Clean(p)), "/") {
+		if seg == ".revertly" {
+			return true
+		}
+	}
+	return false
+}
+
+func isForbiddenEnvKey(k string) bool {
+	up := strings.ToUpper(strings.TrimSpace(k))
+	return up == "REVERTLY_APPROVAL_TOKEN" ||
+		strings.HasPrefix(up, "REVERTLY_APPROVAL_") ||
+		up == "REVERTLY_SIGNING_KEY" ||
+		up == "REVERTLY_MASTER_KEY" ||
+		up == "REVERTLY_PRIVATE_KEY"
 }
 
 // ComputeStateHash delegates deterministic workspace state hashing to internal/recovery.

@@ -117,6 +117,8 @@ func TestRedactorTables(t *testing.T) {
 		{"bearer", "Authorization: Bearer my-secret-jwt-token", "my-secret-jwt-token"},
 		{"password", "password=supersecretpass", "supersecretpass"},
 		{"private key", "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAK\n-----END RSA PRIVATE KEY-----", "MIIEowIBAAK"},
+		{"revertly approval token", "header rvt_appr_0123456789abcdef0123456789abcdef leaked", "rvt_appr_0123456789abcdef0123456789abcdef"},
+		{"revertly agent token", "agent rvt_agent_abcdef0123456789abcdef0123456789 leaked", "rvt_agent_abcdef0123456789abcdef0123456789"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

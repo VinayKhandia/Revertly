@@ -32,6 +32,7 @@ var defaultSecretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
 	regexp.MustCompile(`\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{10,}\b`),
 	regexp.MustCompile(`\b(sk-[a-zA-Z0-9_\-]{8,})\b`),
+	regexp.MustCompile(`\brvt_(?:appr|agent)_[A-Za-z0-9_\-]{16,}\b`),
 	regexp.MustCompile(`(?i)\b(bearer\s+)[a-z0-9._\-]+`),
 	regexp.MustCompile(`(?i)\b(token|password|secret|api_key)\s*[:=]\s*["']?[^\s"',}]+`),
 }

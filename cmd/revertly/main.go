@@ -17,9 +17,13 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/your-org/revertly/internal/action"
+	"github.com/your-org/revertly/internal/api"
+	"github.com/your-org/revertly/internal/approval"
+	"github.com/your-org/revertly/internal/auth"
 	"github.com/your-org/revertly/internal/cmdparse"
 	"github.com/your-org/revertly/internal/contracts"
 	"github.com/your-org/revertly/internal/executor"
+	"github.com/your-org/revertly/internal/executor/docker"
 	"github.com/your-org/revertly/internal/hook"
 	"github.com/your-org/revertly/internal/ledger"
 	"github.com/your-org/revertly/internal/outbox"
@@ -86,6 +90,7 @@ func newRootCmd(info buildInfo) *cobra.Command {
 	rootCmd.AddCommand(
 		newVersionCmd(info),
 		newInitCmd(),
+		newTokenCmd(),
 		newDaemonCmd(),
 		newHookCmd(),
 		newDecideCmd(),
@@ -131,6 +136,10 @@ func newInitCmd() *cobra.Command {
 			if _, err := ledger.LoadOrCreateKeyPair(keyPath); err != nil {
 				return fmt.Errorf("init signing key: %w", err)
 			}
+			if _, _, err := auth.LoadOrCreateApprovalToken(stateDir); err != nil {
+				return fmt.Errorf("init approval token: %w", err)
+			}
+			tokenPath := auth.ApprovalTokenPath(stateDir)
 			repoPolicyDir := filepath.Join(repoDir, ".revertly")
 			if err := os.MkdirAll(repoPolicyDir, 0o750); err != nil {
 				return fmt.Errorf("create .revertly dir: %w", err)
@@ -153,7 +162,7 @@ rules:
 					return fmt.Errorf("write shadow policy: %w", err)
 				}
 			}
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "initialized state=%s key=%s policy=%s\n", stateDir, keyPath, policyPath)
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "initialized state=%s key=%s token_file=%s policy=%s\n", stateDir, keyPath, tokenPath, policyPath)
 			return err
 		},
 	}
@@ -162,15 +171,75 @@ rules:
 	return cmd
 }
 
-func newDaemonCmd() *cobra.Command {
-	var stateDir, configPath, contractsDir, policyPath string
-	cmd := &cobra.Command{
-		Use:   "daemon",
-		Short: "Run the Revertly kernel daemon over a Unix domain socket",
+func newTokenCmd() *cobra.Command {
+	tokCmd := &cobra.Command{
+		Use:   "token",
+		Short: "Manage Revertly Approval Plane credentials stored under ~/.revertly",
+	}
+	var stateDir string
+	rotateCmd := &cobra.Command{
+		Use:   "rotate",
+		Short: "Rotate the 0600 per-install Approval Plane token without logging the secret",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if strings.TrimSpace(stateDir) == "" {
 				stateDir = defaultStateDir()
+			}
+			newTok, err := auth.RotateApprovalToken(stateDir)
+			if err != nil {
+				return fmt.Errorf("rotate approval token: %w", err)
+			}
+			tokPath := auth.ApprovalTokenPath(stateDir)
+			fp := auth.TokenFingerprint(newTok)
+
+			// If ledger + signing key are already initialized, record non-secret rotation metadata.
+			dbPath := filepath.Join(stateDir, "ledger.db")
+			keyPath := filepath.Join(stateDir, "keys", "ed25519.key")
+			if _, statErr := os.Stat(dbPath); statErr == nil {
+				if privKey, kErr := ledger.LoadOrCreateKeyPair(keyPath); kErr == nil {
+					if st, sErr := store.OpenSQLite(dbPath); sErr == nil {
+						if lg, lErr := ledger.New(st, ledger.WithSigningKey(privKey)); lErr == nil {
+							_, _ = lg.AppendEvent(cmd.Context(), "approval", "token.rotate", "allow",
+								"approval token rotated", fmt.Sprintf(`{"token_id":%q}`, fp))
+						}
+						_ = st.Close()
+					}
+				}
+			}
+
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "rotated approval token file=%s mode=0600 id=%s\n", tokPath, fp)
+			return err
+		},
+	}
+	rotateCmd.Flags().StringVar(&stateDir, "state-dir", defaultStateDir(), "Revertly state directory")
+	tokCmd.AddCommand(rotateCmd)
+	return tokCmd
+}
+
+func newDaemonCmd() *cobra.Command {
+	var stateDir, configPath, contractsDir, policyPath string
+	var approvalAddr, agentAddr, agentSock string
+	var allowedOrigins, allowedHosts []string
+	cmd := &cobra.Command{
+		Use:   "daemon",
+		Short: "Run the Revertly kernel daemon over Unix socket and loopback API planes",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if approvalAddr != "" {
+				if err := auth.CheckLoopbackAddr(approvalAddr); err != nil {
+					return err
+				}
+			}
+			if agentAddr != "" {
+				if err := auth.CheckLoopbackAddr(agentAddr); err != nil {
+					return err
+				}
+			}
+			if strings.TrimSpace(stateDir) == "" {
+				stateDir = defaultStateDir()
+			}
+			if err := os.MkdirAll(stateDir, 0o700); err != nil {
+				return fmt.Errorf("create state dir: %w", err)
 			}
 			dbPath := filepath.Join(stateDir, "ledger.db")
 			sockPath := filepath.Join(stateDir, "hook.sock")
@@ -179,6 +248,10 @@ func newDaemonCmd() *cobra.Command {
 			privKey, err := ledger.LoadOrCreateKeyPair(keyPath)
 			if err != nil {
 				return fmt.Errorf("load signing key: %w", err)
+			}
+			approvalToken, _, err := auth.LoadOrCreateApprovalToken(stateDir)
+			if err != nil {
+				return fmt.Errorf("load approval token: %w", err)
 			}
 			st, err := store.OpenSQLite(dbPath)
 			if err != nil {
@@ -213,33 +286,133 @@ func newDaemonCmd() *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 
+			errCh := make(chan error, 4)
+
+			if approvalAddr != "" || agentAddr != "" || agentSock != "" {
+				if eng == nil {
+					eng, err = policy.NewEngine()
+					if err != nil {
+						return fmt.Errorf("init default fail-closed policy: %w", err)
+					}
+				}
+				agentToken, err := auth.GenerateAgentToken()
+				if err != nil {
+					return err
+				}
+				execImpl, err := docker.New(docker.Config{
+					StateDir:          stateDir,
+					ApprovalToken:     approvalToken,
+					ExposeAgentSocket: agentSock != "",
+					AgentSocketPath:   agentSock,
+				})
+				if err != nil {
+					return fmt.Errorf("init docker executor: %w", err)
+				}
+				mgr, err := run.NewManager(st, lg, execImpl, ob, nil)
+				if err != nil {
+					return fmt.Errorf("init run manager: %w", err)
+				}
+				aprSvc, err := approval.NewService(st, lg)
+				if err != nil {
+					return fmt.Errorf("init approval service: %w", err)
+				}
+				apiSrv, err := api.NewServer(api.Config{
+					Version:       version,
+					Commit:        commit,
+					Date:          date,
+					AgentToken:    agentToken,
+					ApprovalToken: approvalToken,
+					ApprovalCredentials: map[string]approval.Approver{
+						approvalToken: {ID: "operator", Role: approval.RoleOwner},
+					},
+					AllowedHosts:   allowedHosts,
+					AllowedOrigins: allowedOrigins,
+				}, api.Dependencies{
+					Store:     st,
+					Ledger:    lg,
+					Runs:      mgr,
+					Executor:  execImpl,
+					Outbox:    ob,
+					Contracts: reg,
+					Policy:    eng,
+					Approvals: aprSvc,
+				})
+				if err != nil {
+					return fmt.Errorf("init api server: %w", err)
+				}
+
+				if approvalAddr != "" {
+					ln, lErr := api.ListenApprovalLoopback(approvalAddr)
+					if lErr != nil {
+						return lErr
+					}
+					apprReady := make(chan struct{})
+					go func() {
+						errCh <- apiSrv.ServeApprovalListener(ctx, ln, apprReady)
+					}()
+					<-apprReady
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "approval plane listening on %s\n", ln.Addr().String())
+				}
+				if agentAddr != "" {
+					agReady := make(chan struct{})
+					go func() {
+						errCh <- apiSrv.ServeAgentLoopback(ctx, agentAddr, agReady)
+					}()
+					<-agReady
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "agent plane listening on %s\n", agentAddr)
+				}
+				if agentSock != "" {
+					agSockReady := make(chan struct{})
+					go func() {
+						errCh <- apiSrv.ServeAgentUnix(ctx, agentSock, agSockReady)
+					}()
+					<-agSockReady
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "agent plane listening on %s\n", agentSock)
+				}
+			}
+
 			ready := make(chan struct{})
 			go func() {
 				<-ready
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "revertly daemon listening on %s (ledger: %s)\n", sockPath, dbPath)
 			}()
 
-			return hook.ServeUnix(ctx, sockPath, func(callCtx context.Context, req hook.EvaluateRequest) (hook.EvaluateResponse, error) {
-				res := evaluatePipeline(reg, eng, req.ToolName, req.ToolInput)
-				entry, appendErr := lg.AppendIntent(callCtx, req.ToolName, string(res.Decision), res.Reason, string(req.ToolInput))
-				if appendErr != nil {
-					return hook.EvaluateResponse{Decision: "deny", Reason: "ledger write failed (fail closed)"}, nil
-				}
-				run.InjectTestFault(callCtx, run.FaultAfterIntent, extractRunIDRaw(req.ToolInput))
-				_, _ = lg.AppendResult(callCtx, entry.Seq, string(res.Decision), res.Reason)
-				return hook.EvaluateResponse{
-					Decision:  string(res.Decision),
-					Reason:    res.Reason,
-					EntrySeq:  entry.Seq,
-					EntryHash: entry.EntryHash,
-				}, nil
-			}, ready)
+			go func() {
+				errCh <- hook.ServeUnix(ctx, sockPath, func(callCtx context.Context, req hook.EvaluateRequest) (hook.EvaluateResponse, error) {
+					res := evaluatePipeline(reg, eng, req.ToolName, req.ToolInput)
+					entry, appendErr := lg.AppendIntent(callCtx, req.ToolName, string(res.Decision), res.Reason, string(req.ToolInput))
+					if appendErr != nil {
+						return hook.EvaluateResponse{Decision: "deny", Reason: "ledger write failed (fail closed)"}, nil
+					}
+					run.InjectTestFault(callCtx, run.FaultAfterIntent, extractRunIDRaw(req.ToolInput))
+					_, _ = lg.AppendResult(callCtx, entry.Seq, string(res.Decision), res.Reason)
+					return hook.EvaluateResponse{
+						Decision:  string(res.Decision),
+						Reason:    res.Reason,
+						EntrySeq:  entry.Seq,
+						EntryHash: entry.EntryHash,
+					}, nil
+				}, ready)
+			}()
+
+			select {
+			case err := <-errCh:
+				stop()
+				return err
+			case <-ctx.Done():
+				return <-errCh
+			}
 		},
 	}
 	cmd.Flags().StringVar(&stateDir, "state-dir", defaultStateDir(), "Revertly state directory")
 	cmd.Flags().StringVar(&configPath, "config", "", "Optional Revertly config.yaml path")
 	cmd.Flags().StringVar(&contractsDir, "contracts", "contracts", "Action contracts directory")
 	cmd.Flags().StringVar(&policyPath, "policy", "", "Optional YAML policy file (falls back to Phase 0 rule if unset)")
+	cmd.Flags().StringVar(&approvalAddr, "approval-addr", "", "Loopback host:port for Approval Plane listener (e.g. 127.0.0.1:7777)")
+	cmd.Flags().StringVar(&agentAddr, "agent-addr", "", "Optional loopback host:port for Agent Plane listener")
+	cmd.Flags().StringVar(&agentSock, "agent-sock", "", "Optional Unix domain socket path for Agent Plane listener")
+	cmd.Flags().StringSliceVar(&allowedOrigins, "allowed-origin", nil, "Explicit browser Origin allowlist for Approval Plane")
+	cmd.Flags().StringSliceVar(&allowedHosts, "allowed-host", nil, "Additional trusted Host header names for Approval Plane")
 	return cmd
 }
 

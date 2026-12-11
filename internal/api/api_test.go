@@ -777,7 +777,7 @@ func TestPlaneIsolationAndSelfApprovalBlocked(t *testing.T) {
 	_ = json.Unmarshal(recAct.Body.Bytes(), &dec)
 
 	// Spoofing approved_by in request body is rejected cleanly (400).
-	reqSpoof := httptest.NewRequest(http.MethodPost, "/v1/approvals/"+dec.ApprovalID+"/approve",
+	reqSpoof := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/approvals/"+dec.ApprovalID+"/approve",
 		strings.NewReader(fmt.Sprintf(`{"approved_by":"human-alice","digest":%q}`, dec.ActionDigest)))
 	reqSpoof.Header.Set("Authorization", "Bearer "+testApprovalToken)
 	recSpoof := httptest.NewRecorder()
@@ -787,7 +787,7 @@ func TestPlaneIsolationAndSelfApprovalBlocked(t *testing.T) {
 	}
 
 	// Digest mismatch fails closed (403) and logs in ledger.
-	reqBadDig := httptest.NewRequest(http.MethodPost, "/v1/approvals/"+dec.ApprovalID+"/approve",
+	reqBadDig := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/approvals/"+dec.ApprovalID+"/approve",
 		strings.NewReader(`{"digest":"sha256:`+strings.Repeat("0", 64)+`"}`))
 	reqBadDig.Header.Set("Authorization", "Bearer "+testApprovalToken)
 	recBadDig := httptest.NewRecorder()
@@ -797,7 +797,7 @@ func TestPlaneIsolationAndSelfApprovalBlocked(t *testing.T) {
 	}
 
 	// Self-approval via matching Approval Plane credential fails closed (403).
-	reqSelf := httptest.NewRequest(http.MethodPost, "/v1/approvals/"+dec.ApprovalID+"/approve",
+	reqSelf := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/approvals/"+dec.ApprovalID+"/approve",
 		strings.NewReader(fmt.Sprintf(`{"digest":%q,"reason":"trust me"}`, dec.ActionDigest)))
 	reqSelf.Header.Set("Authorization", "Bearer "+selfCredTok)
 	recSelf := httptest.NewRecorder()
@@ -807,7 +807,7 @@ func TestPlaneIsolationAndSelfApprovalBlocked(t *testing.T) {
 	}
 
 	// Reviewer role cannot approve unknown/irreversible (403).
-	reqRev := httptest.NewRequest(http.MethodPost, "/v1/approvals/"+dec.ApprovalID+"/approve",
+	reqRev := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/approvals/"+dec.ApprovalID+"/approve",
 		strings.NewReader(fmt.Sprintf(`{"digest":%q}`, dec.ActionDigest)))
 	reqRev.Header.Set("Authorization", "Bearer "+reviewerTok)
 	recRev := httptest.NewRecorder()
@@ -817,7 +817,7 @@ func TestPlaneIsolationAndSelfApprovalBlocked(t *testing.T) {
 	}
 
 	// Owner cannot approve unknown/irreversible without explicit grant (403).
-	reqNoGrant := httptest.NewRequest(http.MethodPost, "/v1/approvals/"+dec.ApprovalID+"/approve",
+	reqNoGrant := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/approvals/"+dec.ApprovalID+"/approve",
 		strings.NewReader(fmt.Sprintf(`{"digest":%q}`, dec.ActionDigest)))
 	reqNoGrant.Header.Set("Authorization", "Bearer "+testApprovalToken)
 	recNoGrant := httptest.NewRecorder()
@@ -828,7 +828,7 @@ func TestPlaneIsolationAndSelfApprovalBlocked(t *testing.T) {
 
 	// After owner issues a grant covering src/**, owner approval succeeds; reviewer still cannot issue grants.
 	grantBody := `{"scope_paths":["src/**"],"plan_id":"plan-sep","budget":{"max_actions":5,"max_external_effects":1},"expiry":"2099-01-01T00:00:00Z","principal":{"id":"agent-self","kind":"agent"},"issued_by":{"id":"human-bob","kind":"human"}}`
-	reqRevGrant := httptest.NewRequest(http.MethodPost, "/v1/grants?run_id=run-sep-1", strings.NewReader(grantBody))
+	reqRevGrant := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/grants?run_id=run-sep-1", strings.NewReader(grantBody))
 	reqRevGrant.Header.Set("Authorization", "Bearer "+reviewerTok)
 	recRevGrant := httptest.NewRecorder()
 	approvalH.ServeHTTP(recRevGrant, reqRevGrant)
@@ -837,7 +837,7 @@ func TestPlaneIsolationAndSelfApprovalBlocked(t *testing.T) {
 	}
 
 	ownerGrantBody := `{"scope_paths":["src/**"],"plan_id":"plan-sep","budget":{"max_actions":5,"max_external_effects":1},"expiry":"2099-01-01T00:00:00Z","principal":{"id":"agent-self","kind":"agent"},"issued_by":{"id":"human-alice","kind":"human"}}`
-	reqGrant := httptest.NewRequest(http.MethodPost, "/v1/grants?run_id=run-sep-1", strings.NewReader(ownerGrantBody))
+	reqGrant := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/grants?run_id=run-sep-1", strings.NewReader(ownerGrantBody))
 	reqGrant.Header.Set("Authorization", "Bearer "+testApprovalToken)
 	recGrant := httptest.NewRecorder()
 	approvalH.ServeHTTP(recGrant, reqGrant)
@@ -845,7 +845,7 @@ func TestPlaneIsolationAndSelfApprovalBlocked(t *testing.T) {
 		t.Fatalf("issue owner grant = %d (%s)", recGrant.Code, recGrant.Body.String())
 	}
 
-	reqOK := httptest.NewRequest(http.MethodPost, "/v1/approvals/"+dec.ApprovalID+"/approve",
+	reqOK := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/approvals/"+dec.ApprovalID+"/approve",
 		strings.NewReader(fmt.Sprintf(`{"digest":%q,"reason":"explicit grant + owner"}`, dec.ActionDigest)))
 	reqOK.Header.Set("Authorization", "Bearer "+testApprovalToken)
 	recOK := httptest.NewRecorder()
@@ -1190,7 +1190,7 @@ func TestAgentEventPersistenceRedactionAndHistoryReplay(t *testing.T) {
 		t.Fatalf("NewServer 2: %v", err)
 	}
 
-	reqReplay := httptest.NewRequest(http.MethodGet, "/runs/run-rep-1/events", nil)
+	reqReplay := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/runs/run-rep-1/events", nil)
 	reqReplay.Header.Set("Authorization", "Bearer "+testApprovalToken)
 	recReplay := httptest.NewRecorder()
 	srv2.ApprovalHandler().ServeHTTP(recReplay, reqReplay)
@@ -1216,7 +1216,7 @@ func TestAgentEventPersistenceRedactionAndHistoryReplay(t *testing.T) {
 	}
 
 	// Incremental replay via after_seq.
-	reqAfter := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/runs/run-rep-1/events?after_seq=%d", out.Events[0].Seq), nil)
+	reqAfter := httptest.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1/runs/run-rep-1/events?after_seq=%d", out.Events[0].Seq), nil)
 	reqAfter.Header.Set("Authorization", "Bearer "+testApprovalToken)
 	recAfter := httptest.NewRecorder()
 	srv2.ApprovalHandler().ServeHTTP(recAfter, reqAfter)

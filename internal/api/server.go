@@ -15,6 +15,7 @@ import (
 
 	"github.com/your-org/revertly/internal/action"
 	"github.com/your-org/revertly/internal/approval"
+	"github.com/your-org/revertly/internal/auth"
 	"github.com/your-org/revertly/internal/cmdparse"
 	"github.com/your-org/revertly/internal/contracts"
 	"github.com/your-org/revertly/internal/ledger"
@@ -34,18 +35,23 @@ const (
 
 // Config configures separated Agent Plane and Approval Plane HTTP servers, timeouts, and limits.
 type Config struct {
-	Version             string
-	Commit              string
-	Date                string
-	AgentToken          string
-	ApprovalToken       string
-	ApprovalCredentials map[string]approval.Approver
-	ContractsDir        string
-	PolicyPaths         []string
-	MaxBodyBytes        int64
-	RequestTimeout      time.Duration
-	ListenerBufferSize  int
-	SSEHistorySize      int
+	Version               string
+	Commit                string
+	Date                  string
+	AgentToken            string
+	ApprovalToken         string
+	ApprovalCredentials   map[string]approval.Approver
+	AgentAuthenticator    auth.Authenticator
+	ApprovalAuthenticator auth.Authenticator
+	AllowedHosts          []string
+	AllowedOrigins        []string
+	Lockout               auth.LockoutConfig
+	ContractsDir          string
+	PolicyPaths           []string
+	MaxBodyBytes          int64
+	RequestTimeout        time.Duration
+	ListenerBufferSize    int
+	SSEHistorySize        int
 }
 
 // Dependencies injects Revertly kernel services consumed by the HTTP API handlers.
@@ -70,6 +76,9 @@ type Server struct {
 	deps          Dependencies
 	hub           *SSEHub
 	redactor      ledger.Redactor
+	tokenAuth     *auth.TokenAuthenticator
+	agentAuth     auth.Authenticator
+	approvAuth    auth.Authenticator
 	agentMux      *http.ServeMux
 	approvalMux   *http.ServeMux
 	agentHandler  http.Handler
@@ -79,8 +88,8 @@ type Server struct {
 // NewServer validates configuration and dependencies and builds separated Agent and Approval handlers.
 // It fails closed when tokens are empty, malformed, or identical across planes.
 func NewServer(cfg Config, deps Dependencies) (*Server, error) {
-	if strings.TrimSpace(cfg.AgentToken) == "" {
-		return nil, errors.New("agent bearer token must be non-empty")
+	if strings.TrimSpace(cfg.AgentToken) == "" && cfg.AgentAuthenticator == nil {
+		return nil, errors.New("agent bearer token or custom AgentAuthenticator must be provided")
 	}
 	creds := make(map[string]approval.Approver, len(cfg.ApprovalCredentials)+1)
 	for tok, ap := range cfg.ApprovalCredentials {
@@ -103,10 +112,40 @@ func NewServer(cfg Config, deps Dependencies) (*Server, error) {
 			creds[cfg.ApprovalToken] = approval.Approver{ID: "operator", Role: approval.RoleOwner}
 		}
 	}
-	if len(creds) == 0 {
-		return nil, errors.New("at least one approval credential token is required")
+	if len(creds) == 0 && cfg.ApprovalAuthenticator == nil {
+		return nil, errors.New("at least one approval credential token or custom ApprovalAuthenticator is required")
 	}
 	cfg.ApprovalCredentials = creds
+
+	agentIdentities := make(map[string]auth.Identity)
+	if strings.TrimSpace(cfg.AgentToken) != "" {
+		agentIdentities[cfg.AgentToken] = auth.Identity{ID: "agent", Kind: "agent", Plane: auth.PlaneAgent}
+	}
+	approvalIdentities := make(map[string]auth.Identity, len(creds))
+	for tok, ap := range creds {
+		approvalIdentities[tok] = auth.Identity{
+			ID:    ap.ID,
+			Kind:  "human",
+			Role:  string(ap.Role),
+			Plane: auth.PlaneApproval,
+		}
+	}
+	tokenAuth, err := auth.NewTokenAuthenticator(auth.TokenAuthenticatorConfig{
+		AgentTokens:    agentIdentities,
+		ApprovalTokens: approvalIdentities,
+		Lockout:        cfg.Lockout,
+	})
+	if err != nil {
+		return nil, err
+	}
+	agentAuth := cfg.AgentAuthenticator
+	if agentAuth == nil {
+		agentAuth = tokenAuth
+	}
+	approvAuth := cfg.ApprovalAuthenticator
+	if approvAuth == nil {
+		approvAuth = tokenAuth
+	}
 
 	if deps.Store == nil || deps.Ledger == nil || deps.Runs == nil || deps.Outbox == nil || deps.Approvals == nil {
 		return nil, errors.New("store, ledger, runs, outbox, and approvals dependencies are required")
@@ -123,16 +162,42 @@ func NewServer(cfg Config, deps Dependencies) (*Server, error) {
 	}
 
 	s := &Server{
-		cfg:      cfg,
-		deps:     deps,
-		hub:      hub,
-		redactor: ledger.DefaultRedactor{},
+		cfg:        cfg,
+		deps:       deps,
+		hub:        hub,
+		redactor:   ledger.DefaultRedactor{},
+		tokenAuth:  tokenAuth,
+		agentAuth:  agentAuth,
+		approvAuth: approvAuth,
 	}
 	s.agentMux = s.buildAgentMux()
 	s.approvalMux = s.buildApprovalMux()
 	s.agentHandler = withRequestID(s.wrapJSONFallback(s.agentMux))
-	s.approvHandler = withRequestID(s.wrapJSONFallback(s.approvalMux))
+	s.approvHandler = withRequestID(requireApprovalBrowserSecurity(cfg.AllowedHosts, cfg.AllowedOrigins, s.wrapJSONFallback(s.approvalMux)))
 	return s, nil
+}
+
+// SetAgentRunToken registers an ephemeral per-run Agent Plane credential scoped to runID.
+func (s *Server) SetAgentRunToken(runID, token, principalID string) error {
+	if s.tokenAuth == nil {
+		return errors.New("default TokenAuthenticator unavailable")
+	}
+	return s.tokenAuth.SetRunToken(runID, token, principalID)
+}
+
+// RevokeAgentRunToken revokes any ephemeral per-run Agent Plane token bound to runID.
+func (s *Server) RevokeAgentRunToken(runID string) {
+	if s.tokenAuth != nil {
+		s.tokenAuth.RevokeRunToken(runID)
+	}
+}
+
+// RotateApprovalToken atomically replaces oldToken with newToken in the default TokenAuthenticator.
+func (s *Server) RotateApprovalToken(oldToken, newToken string) error {
+	if s.tokenAuth == nil {
+		return errors.New("default TokenAuthenticator unavailable")
+	}
+	return s.tokenAuth.RotateApprovalToken(oldToken, newToken)
 }
 
 // AgentHandler returns the HTTP handler for the sandboxed Agent Plane listener.
@@ -164,7 +229,7 @@ func (s *Server) wrapJSONFallback(mux *http.ServeMux) http.Handler {
 func (s *Server) buildAgentMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	unary := func(fn http.HandlerFunc) http.Handler {
-		return requireBearerToken(s.cfg.AgentToken, withRequestTimeout(s.cfg.RequestTimeout, fn))
+		return requirePlaneAuth(auth.PlaneAgent, s.agentAuth, withRequestTimeout(s.cfg.RequestTimeout, fn))
 	}
 
 	mux.Handle("GET /healthz", withRequestTimeout(s.cfg.RequestTimeout, http.HandlerFunc(s.handleHealthz)))
@@ -182,7 +247,7 @@ func (s *Server) buildAgentMux() *http.ServeMux {
 func (s *Server) buildApprovalMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	unary := func(fn http.HandlerFunc) http.Handler {
-		return requireApprovalCredential(s.cfg.ApprovalCredentials, withRequestTimeout(s.cfg.RequestTimeout, fn))
+		return requirePlaneAuth(auth.PlaneApproval, s.approvAuth, withRequestTimeout(s.cfg.RequestTimeout, fn))
 	}
 
 	mux.Handle("GET /healthz", withRequestTimeout(s.cfg.RequestTimeout, http.HandlerFunc(s.handleHealthz)))
@@ -202,8 +267,18 @@ func (s *Server) buildApprovalMux() *http.ServeMux {
 	mux.Handle("GET /v1/policies", unary(s.handleReadPolicies))
 	mux.Handle("GET /v1/reports/shadow", unary(s.handleShadowReport))
 	// SSE bypasses buffered RequestTimeout so streams stay open indefinitely.
-	mux.Handle("GET /events", requireApprovalCredential(s.cfg.ApprovalCredentials, http.HandlerFunc(s.handleSSE)))
+	mux.Handle("GET /events", requirePlaneAuth(auth.PlaneApproval, s.approvAuth, http.HandlerFunc(s.handleSSE)))
 	return mux
+}
+
+func (s *Server) enforceAgentRunScope(w http.ResponseWriter, r *http.Request, targetRunID string) bool {
+	id := identityFromContext(r.Context())
+	if id.RunID != "" && id.RunID != targetRunID {
+		writeError(w, r, http.StatusForbidden, "run_scope_mismatch",
+			fmt.Sprintf("per-run agent token is scoped to run %q and cannot access %q", id.RunID, targetRunID), nil)
+		return false
+	}
+	return true
 }
 
 // --- Shared System Handlers ---
@@ -273,6 +348,12 @@ func (s *Server) handleBeginRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "workspace_path is required in valid JSON body", nil)
 		return
 	}
+	if req.ID == "" {
+		req.ID = identityFromContext(r.Context()).RunID
+	}
+	if !s.enforceAgentRunScope(w, r, req.ID) {
+		return
+	}
 
 	created, err := s.deps.Runs.Begin(r.Context(), run.BeginOptions{
 		ID:            req.ID,
@@ -321,6 +402,9 @@ func (s *Server) handlePostAction(w http.ResponseWriter, r *http.Request) {
 	var act action.Action
 	if err := json.Unmarshal(raw, &act); err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+		return
+	}
+	if !s.enforceAgentRunScope(w, r, act.RunID) {
 		return
 	}
 
@@ -511,6 +595,9 @@ func (s *Server) handlePostAction(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCommitRun(w http.ResponseWriter, r *http.Request) {
 	runID := r.PathValue("id")
+	if !s.enforceAgentRunScope(w, r, runID) {
+		return
+	}
 	raw, err := readBoundedBody(w, r, s.cfg.MaxBodyBytes)
 	if err != nil {
 		s.handleBodyReadErr(w, r, err)
@@ -598,7 +685,11 @@ func (s *Server) handleCommitRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRollbackRun(w http.ResponseWriter, r *http.Request) {
-	s.doRollback(w, r, r.PathValue("id"))
+	runID := r.PathValue("id")
+	if !s.enforceAgentRunScope(w, r, runID) {
+		return
+	}
+	s.doRollback(w, r, runID)
 }
 
 func (s *Server) handleUndoRun(w http.ResponseWriter, r *http.Request) {
@@ -680,6 +771,9 @@ func (s *Server) doRollback(w http.ResponseWriter, r *http.Request, runID string
 
 func (s *Server) handleListRunEffects(w http.ResponseWriter, r *http.Request) {
 	runID := r.PathValue("id")
+	if !s.enforceAgentRunScope(w, r, runID) {
+		return
+	}
 	if _, err := s.deps.Runs.Get(r.Context(), runID); err != nil {
 		s.mapRunLookupErr(w, r, err)
 		return
@@ -725,6 +819,9 @@ func (s *Server) handlePostAgentEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.Unmarshal(raw, &ev); err != nil {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+		return
+	}
+	if !s.enforceAgentRunScope(w, r, ev.RunID) {
 		return
 	}
 
@@ -774,6 +871,9 @@ func (s *Server) handlePostAgentEvent(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetBlackboard(w http.ResponseWriter, r *http.Request) {
 	runID := r.PathValue("id")
+	if !s.enforceAgentRunScope(w, r, runID) {
+		return
+	}
 	if _, err := s.deps.Runs.Get(r.Context(), runID); err != nil {
 		s.mapRunLookupErr(w, r, err)
 		return

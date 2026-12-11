@@ -4,18 +4,21 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/your-org/revertly/internal/approval"
+	"github.com/your-org/revertly/internal/auth"
 )
 
 type ctxKey string
@@ -23,6 +26,7 @@ type ctxKey string
 const (
 	requestIDCtxKey ctxKey = "revertly_request_id"
 	approverCtxKey  ctxKey = "revertly_approver"
+	identityCtxKey  ctxKey = "revertly_identity"
 )
 
 // ErrorDetail provides structured error details in API error responses.
@@ -86,47 +90,115 @@ func approverFromContext(ctx context.Context) approval.Approver {
 	return ap
 }
 
-func requireApprovalCredential(creds map[string]approval.Approver, next http.Handler) http.Handler {
+func identityFromContext(ctx context.Context) auth.Identity {
+	id, _ := ctx.Value(identityCtxKey).(auth.Identity)
+	return id
+}
+
+func requirePlaneAuth(plane auth.Plane, authenticator auth.Authenticator, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
+		authHdr := r.Header.Get("Authorization")
 		const prefix = "Bearer "
-		if !strings.HasPrefix(auth, prefix) {
-			writeError(w, r, http.StatusUnauthorized, "unauthorized", "missing bearer token", nil)
-			return
+		var token string
+		if strings.HasPrefix(authHdr, prefix) {
+			token = strings.TrimPrefix(authHdr, prefix)
 		}
-		got := strings.TrimPrefix(auth, prefix)
-		var (
-			matched         bool
-			matchedApprover approval.Approver
-		)
-		for tok, ap := range creds {
-			if subtle.ConstantTimeCompare([]byte(got), []byte(tok)) == 1 {
-				matched = true
-				matchedApprover = ap
+
+		// Intentionally pass credentials via Authenticator; cookies and URL query tokens are ignored.
+		identity, err := authenticator.Authenticate(r.Context(), auth.Request{
+			Plane:      plane,
+			Token:      token,
+			RemoteAddr: r.RemoteAddr,
+			Host:       r.Host,
+			Origin:     r.Header.Get("Origin"),
+		})
+		if err != nil {
+			var rle *auth.RateLimitError
+			if errors.As(err, &rle) {
+				secs := max(1, int(math.Ceil(rle.RetryAfter.Seconds())))
+				w.Header().Set("Retry-After", strconv.Itoa(secs))
+				writeError(w, r, http.StatusTooManyRequests, "rate_limited", "too many failed or rapid requests; retry later", nil)
+				return
 			}
-		}
-		if !matched {
-			writeError(w, r, http.StatusUnauthorized, "unauthorized", "invalid bearer token", nil)
+			if errors.Is(err, auth.ErrRateLimited) || errors.Is(err, auth.ErrLockedOut) {
+				w.Header().Set("Retry-After", "60")
+				writeError(w, r, http.StatusTooManyRequests, "rate_limited", "too many failed or rapid requests; retry later", nil)
+				return
+			}
+			if errors.Is(err, auth.ErrCrossPlaneToken) {
+				writeError(w, r, http.StatusUnauthorized, "unauthorized", "cross-plane token rejected", nil)
+				return
+			}
+			writeError(w, r, http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token", nil)
 			return
 		}
-		ctx := context.WithValue(r.Context(), approverCtxKey, matchedApprover)
+
+		ctx := context.WithValue(r.Context(), identityCtxKey, identity)
+		if plane == auth.PlaneApproval {
+			ap := approval.Approver{
+				ID:   identity.ID,
+				Role: approval.Role(identity.Role),
+			}
+			if !approval.ValidRole(ap.Role) {
+				writeError(w, r, http.StatusForbidden, "forbidden", "invalid operator role on approval plane", nil)
+				return
+			}
+			ctx = context.WithValue(ctx, approverCtxKey, ap)
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-func requireBearerToken(expected string, next http.Handler) http.Handler {
+func requireApprovalBrowserSecurity(allowedHosts, allowedOrigins []string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
-		const prefix = "Bearer "
-		if !strings.HasPrefix(auth, prefix) {
-			writeError(w, r, http.StatusUnauthorized, "unauthorized", "missing bearer token", nil)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+
+		if err := auth.ValidateLoopbackHost(r.Host, allowedHosts); err != nil {
+			writeError(w, r, http.StatusForbidden, "forbidden", "untrusted Host header rejected", nil)
 			return
 		}
-		got := strings.TrimPrefix(auth, prefix)
-		if subtle.ConstantTimeCompare([]byte(got), []byte(expected)) != 1 {
-			writeError(w, r, http.StatusUnauthorized, "unauthorized", "invalid bearer token", nil)
+
+		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+			writeError(w, r, http.StatusForbidden, "forbidden", "cross-site request rejected", nil)
 			return
 		}
+
+		canonOrigin, hasOrigin, err := auth.ValidateBrowserOrigin(r.Header.Get("Origin"), allowedOrigins)
+		if err != nil {
+			writeError(w, r, http.StatusForbidden, "forbidden", "disallowed Origin header", nil)
+			return
+		}
+		if hasOrigin {
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Origin", canonOrigin)
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Last-Event-ID, X-Request-Id, X-Revertly-CSRF")
+		}
+
+		if r.Method == http.MethodOptions {
+			if !hasOrigin {
+				writeError(w, r, http.StatusForbidden, "forbidden", "Origin header required for preflight", nil)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		switch r.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
+				mediaType, _, parseErr := mime.ParseMediaType(ct)
+				if parseErr != nil || mediaType != "application/json" {
+					writeError(w, r, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json", nil)
+					return
+				}
+			}
+		}
+
 		next.ServeHTTP(w, r)
 	})
 }
