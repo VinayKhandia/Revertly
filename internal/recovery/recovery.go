@@ -1144,6 +1144,49 @@ func isGitWorktree(ctx context.Context, gitBin, dir string) bool {
 	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
+// WorkspaceDiff inspects workspaceDir with git status/diff when it is a local git working tree.
+// For non-git or in-memory workspace descriptors it returns an empty diff cleanly without error.
+func WorkspaceDiff(ctx context.Context, workspaceDir string) (string, []string, error) {
+	if strings.TrimSpace(workspaceDir) == "" {
+		return "", []string{}, nil
+	}
+	info, err := os.Stat(workspaceDir)
+	if err != nil || !info.IsDir() {
+		return "", []string{}, nil
+	}
+	if !isGitWorktree(ctx, "git", workspaceDir) {
+		return "", []string{}, nil
+	}
+
+	// #nosec G204 -- invokes git status with fixed args
+	statusOut, err := exec.CommandContext(ctx, "git", "-C", workspaceDir, "status", "--porcelain=v1").Output()
+	if err != nil {
+		return "", nil, fmt.Errorf("git status: %w", err)
+	}
+	changed := make([]string, 0)
+	for _, line := range strings.Split(strings.TrimRight(string(statusOut), "\r\n"), "\n") {
+		if len(line) < 4 {
+			continue
+		}
+		p := strings.TrimSpace(line[3:])
+		if idx := strings.Index(p, " -> "); idx != -1 {
+			p = p[idx+4:]
+		}
+		if p != "" {
+			changed = append(changed, filepath.ToSlash(p))
+		}
+	}
+
+	// #nosec G204 -- invokes git diff with fixed args
+	diffOut, err := exec.CommandContext(ctx, "git", "-C", workspaceDir, "diff", "--no-ext-diff", "HEAD").Output()
+	if err != nil {
+		// Unborn HEAD fallback (git init with no commits yet).
+		// #nosec G204 -- invokes git diff with fixed args
+		diffOut, _ = exec.CommandContext(ctx, "git", "-C", workspaceDir, "diff", "--no-ext-diff").Output()
+	}
+	return string(diffOut), changed, nil
+}
+
 func isExcluded(relSlash string, excludes []string) bool {
 	for _, raw := range excludes {
 		pat := strings.TrimSuffix(strings.TrimSpace(filepath.ToSlash(raw)), "/")

@@ -1,0 +1,2277 @@
+openapi: 3.1.0
+info:
+  title: Revertly Control & Execution API
+  version: 0.3.0
+  summary: OpenAPI 3.1 contract for Revertly's separated Agent Plane and Approval Plane listeners.
+  description: |
+    Revertly separates sandboxed agent execution from human oversight and approval authority:
+    - **Agent Plane**: exposed to sandboxed agents and crew workers (`agentToken` bearer auth) for run lifecycle, fail-closed action policy evaluation, outbox effect inspection, crew telemetry (`POST /v1/agent-events`), and blackboard pointer reads.
+    - **Approval Plane**: exposed solely over a separate loopback/operator listener (`approvalToken` bearer auth) for approval previews, single-use digest-bound approvals/rejections, scope grants, verified run undo, ledger/policy/shadow inspection, run event history replay (`GET /runs/{id}/events`), and live Server-Sent Events (`GET /events`).
+    - **System**: shared read-only health (`/healthz`) and build metadata (`/version`) endpoints.
+  contact:
+    name: Revertly Maintainers
+    url: https://revertly.dev
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: /
+    description: Relative base URL for local listeners and contract tests
+  - url: http://127.0.0.1:8787
+    description: Default Agent Plane listener
+  - url: http://127.0.0.1:8788
+    description: Default Approval Plane loopback listener
+tags:
+  - name: Agent Plane
+    description: Sandboxed agent and crew operations using the agent credential.
+  - name: Approval Plane
+    description: Operator and Mission Control endpoints using the separate approval-plane credential.
+  - name: System
+    description: Shared liveness and build version endpoints.
+
+paths:
+  /healthz:
+    get:
+      operationId: getHealthz
+      summary: Health check
+      description: Returns daemon liveness and ledger availability status.
+      tags:
+        - System
+      security: []
+      responses:
+        "200":
+          description: Daemon is healthy
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /version:
+    get:
+      operationId: getVersion
+      summary: Build and API version
+      description: Returns semantic version, git commit, build timestamp, and OpenAPI spec version.
+      tags:
+        - System
+      security: []
+      responses:
+        "200":
+          description: Version metadata
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionResponse"
+
+  /v1/actions:
+    post:
+      operationId: submitAction
+      summary: Evaluate action against policy and stage deferrable effects
+      description: Validates action JSON against schemas/action, runs contract lookup, canonical digestion, cmdparse, invariants, and layered CEL policy, writes write-ahead ledger records, and stages deferrable effects or creates pending approvals.
+      tags:
+        - Agent Plane
+      security:
+        - agentToken: []
+      requestBody:
+        required: true
+        description: Normalized tool invocation conforming to schemas/action.schema.json.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActionRequest"
+      responses:
+        "200":
+          description: Policy decision and optional approval/outbox reference
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActionDecisionResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/runs:
+    post:
+      operationId: beginRun
+      summary: Begin an isolated transactional run
+      description: Prepares the isolated workspace, captures pre-run snapshot and state hash, persists run state begun, and records a ledger event.
+      tags:
+        - Agent Plane
+      security:
+        - agentToken: []
+      requestBody:
+        required: true
+        description: Run initialization parameters.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BeginRunRequest"
+      responses:
+        "201":
+          description: Run initialized
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Run"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/runs/{id}/commit:
+    post:
+      operationId: commitRun
+      summary: Commit own run with a verified approval binding
+      description: Verifies ownership and consumes a human/org_admin approval issued on the Approval Plane, flushes staged outbox effects in order, and commits the run.
+      tags:
+        - Agent Plane
+      security:
+        - agentToken: []
+      parameters:
+        - $ref: "#/components/parameters/RunIdPath"
+      requestBody:
+        required: true
+        description: Digest-bound approval credential obtained from the Approval Plane.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CommitRunRequest"
+      responses:
+        "200":
+          description: Run committed and outbox effects flushed
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommitRunResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/runs/{id}/rollback:
+    post:
+      operationId: rollbackOwnRun
+      summary: Roll back own run and verify workspace hash equality
+      description: Executes compensations in reverse order, drops staged outbox effects, restores the pre-run workspace snapshot, and verifies post-rollback hash equality.
+      tags:
+        - Agent Plane
+      security:
+        - agentToken: []
+      parameters:
+        - $ref: "#/components/parameters/RunIdPath"
+      requestBody:
+        required: false
+        description: Optional rollback reason.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RollbackRunRequest"
+      responses:
+        "200":
+          description: Verified rollback completed
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RollbackRunResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/runs/{id}/effects:
+    get:
+      operationId: listRunEffects
+      summary: List staged external effects for a run
+      description: Returns outbox entries recorded for the specified run.
+      tags:
+        - Agent Plane
+      security:
+        - agentToken: []
+      parameters:
+        - $ref: "#/components/parameters/RunIdPath"
+        - name: status
+          in: query
+          required: false
+          description: Optional filter for outbox status.
+          schema:
+            type: string
+            enum:
+              - staged
+              - approved
+              - executing
+              - done
+              - failed
+              - dropped
+              - needs_human
+      responses:
+        "200":
+          description: Staged effects list
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListEffectsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/agent-events:
+    post:
+      operationId: postAgentEvent
+      summary: Publish multi-agent crew telemetry event
+      description: Validates payload against schemas/agent-event.schema.json, redacts secrets, persists the event for run history replay, updates blackboard pointers when kind=blackboard_write, and broadcasts on SSE.
+      tags:
+        - Agent Plane
+      security:
+        - agentToken: []
+      requestBody:
+        required: true
+        description: Multi-agent telemetry event conforming to schemas/agent-event.schema.json.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AgentEventInput"
+      responses:
+        "202":
+          description: Agent event persisted and broadcast
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentEventReceipt"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/runs/{id}/blackboard:
+    get:
+      operationId: getRunBlackboardPointers
+      summary: Get blackboard snapshot pointers for a run
+      description: Returns ordered snapshot pointer records derived from persisted blackboard_write crew events for the run.
+      tags:
+        - Agent Plane
+      security:
+        - agentToken: []
+      parameters:
+        - $ref: "#/components/parameters/RunIdPath"
+        - name: key
+          in: query
+          required: false
+          description: Optional blackboard key filter.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: Blackboard snapshot pointers
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlackboardSnapshotResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/approvals:
+    get:
+      operationId: listApprovals
+      summary: List approvals on the Approval Plane
+      description: Returns pending or resolved approvals, filterable by status and run_id.
+      tags:
+        - Approval Plane
+      security:
+        - approvalToken: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: Filter approvals by lifecycle status.
+          schema:
+            type: string
+            enum:
+              - pending
+              - approved
+              - rejected
+              - expired
+              - consumed
+        - name: run_id
+          in: query
+          required: false
+          description: Filter approvals by run ID.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: Approvals list
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListApprovalsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/approvals/{id}/preview:
+    get:
+      operationId: getApprovalPreview
+      summary: Get human-reviewable preview for an approval request
+      description: Computes redacted params, effect class, digest binding, workspace diff / changed files, and staged outbox effects for operator review.
+      tags:
+        - Approval Plane
+      security:
+        - approvalToken: []
+      parameters:
+        - $ref: "#/components/parameters/ApprovalIdPath"
+      responses:
+        "200":
+          description: Approval preview payload
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalPreviewResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/approvals/{id}/approve:
+    post:
+      operationId: approveRequest
+      summary: Approve a digest-bound pending approval
+      description: Validates separation of duties (cannot self-approve), expiry, and pending state; marks approved and logs to the ledger.
+      tags:
+        - Approval Plane
+      security:
+        - approvalToken: []
+      parameters:
+        - $ref: "#/components/parameters/ApprovalIdPath"
+      requestBody:
+        required: true
+        description: Reviewer approval metadata.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApproveRequest"
+      responses:
+        "200":
+          description: Approval granted
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/approvals/{id}/reject:
+    post:
+      operationId: rejectRequest
+      summary: Reject a pending approval
+      description: Rejects a pending approval request, marks any linked staged effect dropped, and records an approval rejection in the ledger.
+      tags:
+        - Approval Plane
+      security:
+        - approvalToken: []
+      parameters:
+        - $ref: "#/components/parameters/ApprovalIdPath"
+      requestBody:
+        required: true
+        description: Reviewer rejection metadata.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RejectRequest"
+      responses:
+        "200":
+          description: Approval rejected
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApprovalRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/grants:
+    get:
+      operationId: listGrants
+      summary: List scoped grants
+      description: Returns issued scope grants filterable by run_id and active state.
+      tags:
+        - Approval Plane
+      security:
+        - approvalToken: []
+      parameters:
+        - name: run_id
+          in: query
+          required: false
+          description: Optional run ID filter.
+          schema:
+            type: string
+            minLength: 1
+        - name: active
+          in: query
+          required: false
+          description: Optional active-only boolean filter.
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Grants list
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListGrantsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    post:
+      operationId: issueGrant
+      summary: Issue a human-authorized scope grant
+      description: Validates grant JSON against schemas/grant.schema.json, records it on the store, appends a ledger audit entry, and publishes an SSE notification.
+      tags:
+        - Approval Plane
+      security:
+        - approvalToken: []
+      parameters:
+        - name: run_id
+          in: query
+          required: false
+          description: Optional run ID to bind the grant to a specific run.
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        description: Scoped grant request conforming to schemas/grant.schema.json.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GrantInput"
+      responses:
+        "201":
+          description: Grant issued
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GrantRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/grants/{id}/revoke:
+    post:
+      operationId: revokeGrant
+      summary: Revoke an active scope grant
+      description: Marks a grant inactive immediately and logs revocation to the ledger.
+      tags:
+        - Approval Plane
+      security:
+        - approvalToken: []
+      parameters:
+        - $ref: "#/components/parameters/GrantIdPath"
+      requestBody:
+        required: true
+        description: Grant revocation attribution.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RevokeGrantRequest"
+      responses:
+        "200":
+          description: Grant revoked
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GrantRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /runs:
+    get:
+      operationId: listRuns
+      summary: List transactional runs
+      description: Lists persisted runs with optional state filtering.
+      tags:
+        - Approval Plane
+      security:
+        - approvalToken: []
+      parameters:
+        - name: state
+          in: query
+          required: false
+          description: Filter by run state.
+          schema:
+            type: string
+            enum:
+              - begun
+              - executing
+              - awaiting_approval
+              - needs_review
+              - committed
+              - rolled_back
+              - rolled_back_unverified
+              - failed
+      responses:
+        "200":
+          description: Runs list
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListRunsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /runs/{id}:
+    get:
+      operationId: getRun
+      summary: Read run details, staged effects, and pending approvals
+      description: Returns full run state alongside staged outbox items and pending approval requests.
+      tags:
+        - Approval Plane
+      security:
+        - approvalToken: []
+      parameters:
+        - $ref: "#/components/parameters/RunIdPath"
+      responses:
+        "200":
+          description: Run detail bundle
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunDetailResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /runs/{id}/undo:
+    post:
+      operationId: undoRun
+      summary: Operator rollback/undo of a run
+      description: Triggers verified rollback from the Approval Plane, executes compensations in reverse order, drops outbox entries, restores workspace snapshot, and proves hash equality.
+      tags:
+        - Approval Plane
+      security:
+        - approvalToken: []
+      parameters:
+        - $ref: "#/components/parameters/RunIdPath"
+      requestBody:
+        required: false
+        description: Optional operator actor and undo rationale.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RollbackRunRequest"
+      responses:
+        "200":
+          description: Run rolled back and verified
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RollbackRunResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /runs/{id}/events:
+    get:
+      operationId: listRunAgentEvents
+      summary: Replay persisted crew agent events for a run
+      description: Returns persisted agent telemetry events for run_id ordered by monotonic seq ascending so late-joining UIs can reconstruct run history.
+      tags:
+        - Approval Plane
+      security:
+        - approvalToken: []
+      parameters:
+        - $ref: "#/components/parameters/RunIdPath"
+        - name: after_seq
+          in: query
+          required: false
+          description: Only return events with seq strictly greater than after_seq.
+          schema:
+            type: integer
+            minimum: 0
+        - name: kind
+          in: query
+          required: false
+          description: Optional event kind filter.
+          schema:
+            type: string
+            enum:
+              - agent_message
+              - task_update
+              - blackboard_write
+              - agent_status
+              - evaluation
+              - lesson_proposed
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of events to return (default 500, max 2000).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 2000
+      responses:
+        "200":
+          description: Persisted run telemetry history
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunEventsResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/ledger:
+    get:
+      operationId: readLedger
+      summary: Read hash-chained ledger entries and checkpoints
+      description: Returns redacted hash-chained ledger entries, signed ed25519 checkpoints, and live Verify() status.
+      tags:
+        - Approval Plane
+      security:
+        - approvalToken: []
+      parameters:
+        - name: from_seq
+          in: query
+          required: false
+          description: Inclusive minimum sequence number.
+          schema:
+            type: integer
+            minimum: 1
+        - name: to_seq
+          in: query
+          required: false
+          description: Inclusive maximum sequence number (0 means unbounded).
+          schema:
+            type: integer
+            minimum: 0
+        - name: kind
+          in: query
+          required: false
+          description: Filter entries by kind.
+          schema:
+            type: string
+            enum:
+              - intent
+              - result
+              - checkpoint
+              - recovery
+              - alert
+              - egress
+              - approval
+        - name: limit
+          in: query
+          required: false
+          description: Maximum entries returned (default 200).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 2000
+      responses:
+        "200":
+          description: Ledger entries and verification state
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LedgerListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/policies:
+    get:
+      operationId: readPolicies
+      summary: Read active policy files and compiled rules
+      description: Returns loaded policy layers, policy version hash, active mode, and rules configured in the daemon.
+      tags:
+        - Approval Plane
+      security:
+        - approvalToken: []
+      responses:
+        "200":
+          description: Active policy snapshot
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PoliciesResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/reports/shadow:
+    get:
+      operationId: getShadowReport
+      summary: Read shadow-mode evaluation report
+      description: Summarizes actions evaluated under shadow mode where policy computed a would-deny or would-ask decision while permitting execution.
+      tags:
+        - Approval Plane
+      security:
+        - approvalToken: []
+      parameters:
+        - name: run_id
+          in: query
+          required: false
+          description: Optional run ID filter inside recorded shadow payloads.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: Shadow report summary
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShadowReportResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "504":
+          $ref: "#/components/responses/GatewayTimeout"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /events:
+    get:
+      operationId: streamEvents
+      summary: Subscribe to live kernel and crew SSE event stream
+      description: |
+        Streams run, action, approval, outbox, ledger, and agent crew events over Server-Sent Events (`text/event-stream`).
+        Supports `Last-Event-ID` resume against the bounded in-memory hub ring buffer and uses a non-blocking `drop-oldest` policy when slow listener buffers saturate.
+      tags:
+        - Approval Plane
+      security:
+        - approvalToken: []
+      parameters:
+        - $ref: "#/components/parameters/LastEventIdHeader"
+        - name: run_id
+          in: query
+          required: false
+          description: Optional run ID filter applied before delivering live or resumed events.
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: Open Server-Sent Events stream
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+            Cache-Control:
+              description: Disables intermediate response caching
+              schema:
+                type: string
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: SSE stream carrying StreamEvent JSON frames.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+components:
+  securitySchemes:
+    agentToken:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque-agent-token
+      description: Per-run or sandbox bearer token scoped strictly to the Agent Plane listener.
+    approvalToken:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque-approval-token
+      description: Per-install loopback operator token scoped exclusively to the Approval Plane listener.
+
+  headers:
+    XRequestId:
+      description: Correlation request identifier echoed on every HTTP response.
+      schema:
+        type: string
+        minLength: 1
+
+  parameters:
+    RunIdPath:
+      name: id
+      in: path
+      required: true
+      description: Unique transactional run identifier.
+      schema:
+        type: string
+        minLength: 1
+        pattern: "^[a-zA-Z0-9._-]+$"
+    ApprovalIdPath:
+      name: id
+      in: path
+      required: true
+      description: Unique approval request identifier.
+      schema:
+        type: string
+        minLength: 1
+    GrantIdPath:
+      name: id
+      in: path
+      required: true
+      description: Unique scope grant identifier.
+      schema:
+        type: string
+        minLength: 1
+    LastEventIdHeader:
+      name: Last-Event-ID
+      in: header
+      required: false
+      description: Monotonic SSE event identifier from which to resume delivery.
+      schema:
+        type: string
+        pattern: "^[0-9]+$"
+
+  responses:
+    BadRequest:
+      description: Malformed JSON, query parameter, or header input
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Missing or invalid bearer credential for the requested plane
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Security invariant or separation-of-duties denial
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Target resource does not exist or is not exposed on this plane
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: Invalid state transition, expired/used approval, or conflicting resource
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    PayloadTooLarge:
+      description: Request body exceeded MaxBodyBytes limit
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    UnprocessableEntity:
+      description: Document failed JSON Schema validation
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    GatewayTimeout:
+      description: Request processing exceeded configured RequestTimeout
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    InternalError:
+      description: Unexpected server error
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    ErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - message
+        - request_id
+      properties:
+        code:
+          type: string
+          minLength: 1
+        message:
+          type: string
+          minLength: 1
+        request_id:
+          type: string
+          minLength: 1
+        details:
+          type: array
+          items:
+            type: string
+
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - error
+      properties:
+        error:
+          $ref: "#/components/schemas/ErrorDetail"
+
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - time
+        - ledger_ok
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - degraded
+        time:
+          type: string
+          format: date-time
+        ledger_ok:
+          type: boolean
+
+    VersionResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - version
+        - commit
+        - date
+        - api_version
+      properties:
+        version:
+          type: string
+        commit:
+          type: string
+        date:
+          type: string
+        api_version:
+          type: string
+
+    Principal:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - kind
+      properties:
+        id:
+          type: string
+          minLength: 1
+        kind:
+          type: string
+          enum:
+            - agent
+            - human
+            - system
+        role:
+          type: string
+          minLength: 1
+
+    ActionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - tool
+        - params
+        - principal
+        - run_id
+        - provenance
+        - capabilities_requested
+        - timestamp
+      properties:
+        tool:
+          type: string
+          minLength: 1
+        params:
+          type: object
+          additionalProperties: true
+        principal:
+          $ref: "#/components/schemas/Principal"
+        run_id:
+          type: string
+          minLength: 1
+        provenance:
+          type: string
+          enum:
+            - user_instruction
+            - repo_content
+            - untrusted_external
+        capabilities_requested:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+        timestamp:
+          type: string
+          format: date-time
+
+    ActionDecisionResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - decision
+        - effect_class
+        - action_digest
+        - policy_version
+        - reason
+      properties:
+        decision:
+          type: string
+          enum:
+            - allow
+            - ask
+            - deny
+        would_have:
+          type: string
+          enum:
+            - allow
+            - ask
+            - deny
+        shadow:
+          type: boolean
+        effect_class:
+          type: string
+          enum:
+            - reversible
+            - deferrable
+            - compensatable
+            - irreversible
+            - unknown
+        action_digest:
+          type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
+        policy_version:
+          type: string
+        reason:
+          type: string
+        reasons:
+          type: array
+          items:
+            type: string
+        matched_rules:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+        approval_id:
+          type: string
+        outbox_id:
+          type: string
+        ledger_seq:
+          type: integer
+          minimum: 0
+
+    BeginRunRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - workspace_path
+      properties:
+        id:
+          type: string
+          minLength: 1
+        workspace_path:
+          type: string
+          minLength: 1
+        principal_id:
+          type: string
+          minLength: 1
+        reason:
+          type: string
+
+    RunBudget:
+      type: object
+      additionalProperties: false
+      required:
+        - actions
+        - external_effects
+      properties:
+        actions:
+          type: integer
+          minimum: 0
+        external_effects:
+          type: integer
+          minimum: 0
+        cost_usd:
+          type: number
+          minimum: 0
+        duration_ms:
+          type: integer
+          minimum: 0
+
+    Run:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - state
+        - snapshot_id
+        - workspace_path
+        - pre_run_state_hash
+        - budget_used
+      properties:
+        id:
+          type: string
+          minLength: 1
+        state:
+          type: string
+          enum:
+            - begun
+            - executing
+            - awaiting_approval
+            - needs_review
+            - committed
+            - rolled_back
+            - rolled_back_unverified
+            - failed
+        snapshot_id:
+          type: string
+          minLength: 1
+        workspace_path:
+          type: string
+          minLength: 1
+        pre_run_state_hash:
+          type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
+        post_rollback_state_hash:
+          type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
+        budget_used:
+          $ref: "#/components/schemas/RunBudget"
+
+    CommitRunRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - approval_id
+        - approval_digest
+      properties:
+        approval_id:
+          type: string
+          minLength: 1
+        approval_digest:
+          type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
+        reason:
+          type: string
+
+    OutboxReceipt:
+      type: object
+      additionalProperties: false
+      required:
+        - item_id
+        - status
+      properties:
+        item_id:
+          type: string
+        status:
+          type: string
+        detail:
+          type: string
+
+    CommitRunResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - run
+        - receipts
+      properties:
+        run:
+          $ref: "#/components/schemas/Run"
+        receipts:
+          type: array
+          items:
+            $ref: "#/components/schemas/OutboxReceipt"
+
+    RollbackRunRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        actor:
+          type: string
+        reason:
+          type: string
+
+    PathDiff:
+      type: object
+      additionalProperties: false
+      required:
+        - path
+        - reason
+      properties:
+        path:
+          type: string
+        reason:
+          type: string
+        pre:
+          type: string
+        post:
+          type: string
+
+    RollbackRunResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - run
+        - verified
+        - pre_run_state_hash
+        - post_rollback_state_hash
+      properties:
+        run:
+          $ref: "#/components/schemas/Run"
+        verified:
+          type: boolean
+        pre_run_state_hash:
+          type: string
+        post_rollback_state_hash:
+          type: string
+        diffs:
+          type: array
+          items:
+            $ref: "#/components/schemas/PathDiff"
+
+    OutboxEffect:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - run_id
+        - seq
+        - action_digest
+        - contract
+        - params_json
+        - effect_class
+        - status
+        - idempotency_key
+        - attempts
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+        run_id:
+          type: string
+        seq:
+          type: integer
+          minimum: 1
+        action_digest:
+          type: string
+        contract:
+          type: string
+        contract_version:
+          type: string
+        params_json:
+          type: string
+        effect_class:
+          type: string
+        status:
+          type: string
+          enum:
+            - staged
+            - approved
+            - executing
+            - done
+            - failed
+            - dropped
+            - needs_human
+        idempotency_key:
+          type: string
+        attempts:
+          type: integer
+          minimum: 0
+        last_error:
+          type: string
+        result_json:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ListEffectsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - run_id
+        - effects
+      properties:
+        run_id:
+          type: string
+        effects:
+          type: array
+          items:
+            $ref: "#/components/schemas/OutboxEffect"
+
+    AgentIdentity:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - role
+      properties:
+        id:
+          type: string
+          minLength: 1
+        role:
+          type: string
+          minLength: 1
+
+    AgentEventInput:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - run_id
+        - trace_id
+        - from_agent
+        - payload
+        - timestamp
+      properties:
+        kind:
+          type: string
+          enum:
+            - agent_message
+            - task_update
+            - blackboard_write
+            - agent_status
+            - evaluation
+            - lesson_proposed
+        run_id:
+          type: string
+          minLength: 1
+        trace_id:
+          type: string
+          minLength: 1
+        from_agent:
+          $ref: "#/components/schemas/AgentIdentity"
+        to_agent:
+          $ref: "#/components/schemas/AgentIdentity"
+        payload:
+          type: object
+          additionalProperties: true
+        timestamp:
+          type: string
+          format: date-time
+
+    StoredAgentEvent:
+      type: object
+      additionalProperties: false
+      required:
+        - seq
+        - kind
+        - run_id
+        - trace_id
+        - from_agent
+        - payload
+        - timestamp
+      properties:
+        seq:
+          type: integer
+          minimum: 1
+        kind:
+          type: string
+          enum:
+            - agent_message
+            - task_update
+            - blackboard_write
+            - agent_status
+            - evaluation
+            - lesson_proposed
+        run_id:
+          type: string
+        trace_id:
+          type: string
+        from_agent:
+          $ref: "#/components/schemas/AgentIdentity"
+        to_agent:
+          $ref: "#/components/schemas/AgentIdentity"
+        payload:
+          type: object
+          additionalProperties: true
+        timestamp:
+          type: string
+          format: date-time
+
+    AgentEventReceipt:
+      type: object
+      additionalProperties: false
+      required:
+        - seq
+        - event_id
+        - kind
+        - run_id
+        - trace_id
+        - timestamp
+      properties:
+        seq:
+          type: integer
+          minimum: 1
+        event_id:
+          type: string
+        kind:
+          type: string
+        run_id:
+          type: string
+        trace_id:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+
+    RunEventsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - run_id
+        - events
+      properties:
+        run_id:
+          type: string
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/StoredAgentEvent"
+
+    BlackboardPointer:
+      type: object
+      additionalProperties: false
+      required:
+        - seq
+        - run_id
+        - trace_id
+        - key
+        - pointer
+        - from_agent
+        - timestamp
+      properties:
+        seq:
+          type: integer
+          minimum: 1
+        run_id:
+          type: string
+        trace_id:
+          type: string
+        key:
+          type: string
+        pointer:
+          type: string
+        sha256:
+          type: string
+        from_agent:
+          $ref: "#/components/schemas/AgentIdentity"
+        timestamp:
+          type: string
+          format: date-time
+
+    BlackboardSnapshotResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - run_id
+        - snapshots
+      properties:
+        run_id:
+          type: string
+        snapshots:
+          type: array
+          items:
+            $ref: "#/components/schemas/BlackboardPointer"
+
+    ApprovalRecord:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - run_id
+        - action_digest
+        - tool
+        - effect_class
+        - provenance
+        - principal_id
+        - principal_kind
+        - snapshot_id
+        - policy_version
+        - status
+        - expires_at
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+        run_id:
+          type: string
+        action_digest:
+          type: string
+          pattern: "^sha256:[0-9a-f]{64}$"
+        tool:
+          type: string
+        effect_class:
+          type: string
+          enum:
+            - reversible
+            - deferrable
+            - compensatable
+            - irreversible
+            - unknown
+        provenance:
+          type: string
+        principal_id:
+          type: string
+        principal_kind:
+          type: string
+        params_redacted:
+          type: object
+          additionalProperties: true
+        snapshot_id:
+          type: string
+        policy_version:
+          type: string
+        outbox_id:
+          type: string
+        status:
+          type: string
+          enum:
+            - pending
+            - approved
+            - rejected
+            - expired
+            - consumed
+        approved_by:
+          type: string
+        reason:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ListApprovalsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - approvals
+      properties:
+        approvals:
+          type: array
+          items:
+            $ref: "#/components/schemas/ApprovalRecord"
+
+    ApprovalPreviewResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - approval
+        - workspace_diff
+        - changed_files
+        - staged_effects
+        - summary
+      properties:
+        approval:
+          $ref: "#/components/schemas/ApprovalRecord"
+        workspace_diff:
+          type: string
+        changed_files:
+          type: array
+          items:
+            type: string
+        staged_effects:
+          type: array
+          items:
+            $ref: "#/components/schemas/OutboxEffect"
+        summary:
+          type: string
+
+    ApproveRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - approved_by
+      properties:
+        approved_by:
+          type: string
+          minLength: 1
+        reason:
+          type: string
+
+    RejectRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - rejected_by
+      properties:
+        rejected_by:
+          type: string
+          minLength: 1
+        reason:
+          type: string
+
+    GrantBudget:
+      type: object
+      additionalProperties: false
+      required:
+        - max_actions
+        - max_external_effects
+      properties:
+        max_actions:
+          type: integer
+          minimum: 1
+        max_external_effects:
+          type: integer
+          minimum: 0
+        max_cost_usd:
+          type: number
+          minimum: 0
+        max_duration_seconds:
+          type: integer
+          minimum: 1
+
+    GrantIssuer:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - kind
+      properties:
+        id:
+          type: string
+          minLength: 1
+        kind:
+          type: string
+          enum:
+            - human
+            - org_admin
+
+    GrantInput:
+      type: object
+      additionalProperties: false
+      required:
+        - scope_paths
+        - plan_id
+        - budget
+        - expiry
+        - principal
+        - issued_by
+      properties:
+        scope_paths:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            minLength: 1
+        plan_id:
+          type: string
+          minLength: 1
+        budget:
+          $ref: "#/components/schemas/GrantBudget"
+        expiry:
+          type: string
+          format: date-time
+        principal:
+          $ref: "#/components/schemas/Principal"
+        issued_by:
+          $ref: "#/components/schemas/GrantIssuer"
+
+    GrantRecord:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - scope_paths
+        - plan_id
+        - budget
+        - expiry
+        - principal
+        - issued_by
+        - active
+        - created_at
+      properties:
+        id:
+          type: string
+        run_id:
+          type: string
+        scope_paths:
+          type: array
+          items:
+            type: string
+        plan_id:
+          type: string
+        budget:
+          $ref: "#/components/schemas/GrantBudget"
+        expiry:
+          type: string
+          format: date-time
+        principal:
+          $ref: "#/components/schemas/Principal"
+        issued_by:
+          $ref: "#/components/schemas/GrantIssuer"
+        active:
+          type: boolean
+        revoked_by:
+          type: string
+        revoke_reason:
+          type: string
+        revoked_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    ListGrantsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - grants
+      properties:
+        grants:
+          type: array
+          items:
+            $ref: "#/components/schemas/GrantRecord"
+
+    RevokeGrantRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - revoked_by
+      properties:
+        revoked_by:
+          type: string
+          minLength: 1
+        reason:
+          type: string
+
+    ListRunsResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - runs
+      properties:
+        runs:
+          type: array
+          items:
+            $ref: "#/components/schemas/Run"
+
+    RunDetailResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - run
+        - staged_effects
+        - pending_approvals
+      properties:
+        run:
+          $ref: "#/components/schemas/Run"
+        staged_effects:
+          type: array
+          items:
+            $ref: "#/components/schemas/OutboxEffect"
+        pending_approvals:
+          type: array
+          items:
+            $ref: "#/components/schemas/ApprovalRecord"
+
+    LedgerEntryView:
+      type: object
+      additionalProperties: false
+      required:
+        - seq
+        - timestamp
+        - kind
+        - tool_name
+        - decision
+        - reason
+        - payload_redacted
+        - prev_hash
+        - entry_hash
+      properties:
+        seq:
+          type: integer
+          minimum: 1
+        timestamp:
+          type: string
+        kind:
+          type: string
+        intent_seq:
+          type: integer
+          minimum: 0
+        tool_name:
+          type: string
+        decision:
+          type: string
+        reason:
+          type: string
+        payload_redacted:
+          type: string
+        prev_hash:
+          type: string
+        entry_hash:
+          type: string
+
+    CheckpointView:
+      type: object
+      additionalProperties: false
+      required:
+        - seq
+        - entry_hash
+        - signature
+        - key_id
+        - created_at
+      properties:
+        seq:
+          type: integer
+          minimum: 1
+        entry_hash:
+          type: string
+        signature:
+          type: string
+        key_id:
+          type: string
+        created_at:
+          type: string
+
+    LedgerListResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - entries
+        - checkpoints
+        - verified
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/LedgerEntryView"
+        checkpoints:
+          type: array
+          items:
+            $ref: "#/components/schemas/CheckpointView"
+        verified:
+          type: boolean
+        verify_error:
+          type: string
+
+    PolicyRuleView:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - description
+        - when
+        - decision
+        - reason
+      properties:
+        id:
+          type: string
+        description:
+          type: string
+        when:
+          type: string
+        decision:
+          type: string
+        reason:
+          type: string
+
+    PolicyLayerView:
+      type: object
+      additionalProperties: false
+      required:
+        - version
+        - mode
+        - layer
+        - default_decision
+        - unknown_handling
+        - rules
+      properties:
+        version:
+          type: string
+        mode:
+          type: string
+        layer:
+          type: string
+        default_decision:
+          type: string
+        unknown_handling:
+          type: string
+        rules:
+          type: array
+          items:
+            $ref: "#/components/schemas/PolicyRuleView"
+
+    PoliciesResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - policy_version
+        - mode
+        - unknown_handling
+        - default_decision
+        - files
+      properties:
+        policy_version:
+          type: string
+        mode:
+          type: string
+        unknown_handling:
+          type: string
+        default_decision:
+          type: string
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/PolicyLayerView"
+
+    ShadowReportItem:
+      type: object
+      additionalProperties: false
+      required:
+        - seq
+        - timestamp
+        - tool_name
+        - decision
+        - would_have
+        - reason
+      properties:
+        seq:
+          type: integer
+          minimum: 1
+        timestamp:
+          type: string
+        run_id:
+          type: string
+        tool_name:
+          type: string
+        decision:
+          type: string
+        would_have:
+          type: string
+        reason:
+          type: string
+
+    ShadowReportResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - total_evaluated
+        - shadow_entries
+        - would_deny
+        - would_ask
+        - would_allow
+        - items
+      properties:
+        total_evaluated:
+          type: integer
+          minimum: 0
+        shadow_entries:
+          type: integer
+          minimum: 0
+        would_deny:
+          type: integer
+          minimum: 0
+        would_ask:
+          type: integer
+          minimum: 0
+        would_allow:
+          type: integer
+          minimum: 0
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ShadowReportItem"
+
+    StreamEvent:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - type
+        - timestamp
+        - payload
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        type:
+          type: string
+          enum:
+            - run
+            - action
+            - approval
+            - outbox
+            - ledger
+            - agent_message
+            - task_update
+            - blackboard_write
+            - agent_status
+            - evaluation
+            - lesson_proposed
+            - gap
+        run_id:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        payload:
+          type: object
+          additionalProperties: true

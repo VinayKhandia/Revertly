@@ -35,6 +35,22 @@ jobs:
         with:
           version: v2.15.0
 
+  openapi-lint:
+    name: openapi-lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Lint OpenAPI 3.1 specification
+        run: make openapi-lint
+
   test:
     name: go test -race
     runs-on: ubuntu-latest

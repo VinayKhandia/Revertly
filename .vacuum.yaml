@@ -1,0 +1,12 @@
+extends:
+  - - vacuum:oas
+    - recommended
+rules:
+  # Revertly JSON Schemas (schemas/*.schema.json) standardize on snake_case fields.
+  camel-case-properties: off
+  # Keep example checks informational rather than blocking until Mission Control SDK codegen.
+  oas3-missing-example: info
+  # Allow StreamEvent component schema referenced semantically by SSE text/event-stream documentation.
+  oas3-unused-component: off
+  # Component descriptions stay recommended rather than hard-failing build if omitted on wrappers.
+  component-description: info

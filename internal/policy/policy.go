@@ -140,12 +140,50 @@ func NewEngine(paths ...string) (*Engine, error) {
 	return eng, nil
 }
 
+// Snapshot summarizes loaded policy configuration, layers, and compiled rules for control-plane reads.
+type Snapshot struct {
+	PolicyVersion   string     `json:"policy_version"`
+	Mode            string     `json:"mode"`
+	UnknownHandling string     `json:"unknown_handling"`
+	DefaultDecision string     `json:"default_decision"`
+	Files           []RuleFile `json:"files"`
+}
+
 // PolicyVersion returns the SHA-256 digest of all loaded policy files.
 func (e *Engine) PolicyVersion() string {
 	if e == nil {
 		return ""
 	}
 	return e.policyVersion
+}
+
+// Snapshot returns an immutable view of the loaded policy files, mode, and version hash.
+func (e *Engine) Snapshot() Snapshot {
+	if e == nil {
+		return Snapshot{
+			Mode:            "enforce",
+			UnknownHandling: string(DecisionDeny),
+			DefaultDecision: string(DecisionDeny),
+			Files:           []RuleFile{},
+		}
+	}
+	mode := "enforce"
+	if e.shadowMode {
+		mode = "shadow"
+	}
+	files := make([]RuleFile, 0)
+	for _, layerName := range []string{"org", "repo", "grant"} {
+		for _, cl := range e.layers[layerName] {
+			files = append(files, cl.file)
+		}
+	}
+	return Snapshot{
+		PolicyVersion:   e.policyVersion,
+		Mode:            mode,
+		UnknownHandling: string(e.unknownHandle),
+		DefaultDecision: string(e.defaultDec),
+		Files:           files,
+	}
 }
 
 // Decide evaluates invariants > org > repo > grant and returns the deterministic policy Result.

@@ -465,6 +465,7 @@ func TestDaemonFaultHelperProcess(t *testing.T) {
 	ctx = run.WithFaultInjector(ctx, func(_ context.Context, pt run.FaultPoint, _ string) {
 		if pt == faultPoint {
 			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+			select {} // Wait for kernel termination so execution never advances past the crash point.
 		}
 	})
 

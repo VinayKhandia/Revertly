@@ -36,6 +36,17 @@ Every direct dependency requires a single-line justification per `AGENTS.md`.
 - `github.com/mattn/go-isatty`: TTY detection required transitively by `modernc.org/sqlite`.
 - `github.com/ncruces/go-strftime`: Time formatting required transitively by `modernc.org/sqlite`.
 - `github.com/remyoudompheng/bigfft`: Large-integer arithmetic required transitively by `modernc.org/sqlite`.
+- `github.com/pb33f/libopenapi`: OpenAPI 3.1 document parsing and reference resolution (`v0.45.2`) used to verify `schemas/openapi.yaml` and run HTTP contract tests.
+- `github.com/pb33f/libopenapi-validator`: Native OpenAPI 3.1 request, response, parameter, and specification validation (`v0.16.5`) in `internal/api` contract tests.
+- `github.com/bahlo/generic-list-go`: Generic list data structure required transitively by `pb33f/libopenapi`.
+- `github.com/basgys/goxml2json`: XML-to-JSON conversion utility required transitively by `pb33f/libopenapi-validator`.
+- `github.com/buger/jsonparser`: High-throughput JSON parser required transitively by `pb33f/libopenapi-validator`.
+- `github.com/go-openapi/jsonpointer`: RFC 6901 JSON Pointer resolver required transitively by `pb33f/libopenapi`.
+- `github.com/pb33f/go-yaml`: Location-preserving YAML parser required transitively by `pb33f/libopenapi`.
+- `github.com/pb33f/jsonpath`: JSONPath expression evaluation required transitively by `pb33f/libopenapi-validator`.
+- `github.com/pb33f/jsonschema/v6`: Draft 2020-12 JSON Schema validation required transitively by `pb33f/libopenapi-validator`.
+- `github.com/pb33f/ordered-map/v2`: Insertion-ordered map container required transitively by `pb33f/libopenapi`.
+- `golang.org/x/net`: Extended HTTP utilities required transitively by `pb33f/libopenapi-validator`.
 
 ## CLI & Container Tooling (Subprocess / Runtime)
 

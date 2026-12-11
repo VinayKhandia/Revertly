@@ -289,3 +289,127 @@ func TestSQLiteStoreOutboxCompensationAndForgePersistence(t *testing.T) {
 		t.Fatalf("ListOutboxByStatus(executing): len=%d err=%v items=%+v", len(executingItems), err, executingItems)
 	}
 }
+
+func TestPhase3StoreExtensions(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "phase3-store.db")
+	st, err := store.OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("OpenSQLite: %v", err)
+	}
+
+	// Approvals round-trip & filtering.
+	if err := st.SaveApproval(ctx, store.ApprovalRecord{
+		ID:                 "apr-1",
+		RunID:              "run-p3-1",
+		ActionDigest:       "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Tool:               "open_pr",
+		EffectClass:        "deferrable",
+		Provenance:         "user_instruction",
+		PrincipalID:        "dev-1",
+		PrincipalKind:      "agent",
+		ParamsRedactedJSON: `{"title":"fix"}`,
+		SnapshotID:         "snap-1",
+		PolicyVersion:      "sha256:aaa",
+		OutboxID:           "ob-1",
+		Status:             "pending",
+		ExpiresAt:          "2099-01-01T00:00:00Z",
+		CreatedAt:          "2026-12-11T00:00:00Z",
+		UpdatedAt:          "2026-12-11T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("SaveApproval: %v", err)
+	}
+
+	// Grants round-trip & active filtering.
+	if err := st.SaveGrant(ctx, store.GrantRecord{
+		ID:             "gr-1",
+		RunID:          "run-p3-1",
+		ScopePathsJSON: `["src/**"]`,
+		PlanID:         "plan-1",
+		BudgetJSON:     `{"max_actions":25,"max_external_effects":2}`,
+		Expiry:         "2099-01-01T00:00:00Z",
+		PrincipalJSON:  `{"id":"dev-1","kind":"agent"}`,
+		IssuedByJSON:   `{"id":"alice","kind":"human"}`,
+		Active:         true,
+		CreatedAt:      "2026-12-11T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("SaveGrant active: %v", err)
+	}
+	if err := st.SaveGrant(ctx, store.GrantRecord{
+		ID:             "gr-2",
+		RunID:          "run-p3-1",
+		ScopePathsJSON: `[".env"]`,
+		PlanID:         "plan-1",
+		BudgetJSON:     `{"max_actions":1,"max_external_effects":0}`,
+		Expiry:         "2099-01-01T00:00:00Z",
+		PrincipalJSON:  `{"id":"dev-1","kind":"agent"}`,
+		IssuedByJSON:   `{"id":"alice","kind":"human"}`,
+		Active:         false,
+		RevokedBy:      "alice",
+		RevokeReason:   "expired task",
+		RevokedAt:      "2026-12-11T00:01:00Z",
+		CreatedAt:      "2026-12-11T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("SaveGrant inactive: %v", err)
+	}
+
+	// Agent events persisted with monotonic seq and replay filters.
+	ev1, err := st.SaveAgentEvent(ctx, store.AgentEventRecord{
+		Kind:          "agent_message",
+		RunID:         "run-p3-1",
+		TraceID:       "tr-1",
+		FromAgentJSON: `{"id":"planner-1","role":"orchestrator"}`,
+		ToAgentJSON:   `{"id":"dev-1","role":"developer"}`,
+		PayloadJSON:   `{"text":"start fix"}`,
+		Timestamp:     "2026-12-11T00:00:01Z",
+	})
+	if err != nil || ev1.Seq < 1 {
+		t.Fatalf("SaveAgentEvent 1: ev=%+v err=%v", ev1, err)
+	}
+	ev2, err := st.SaveAgentEvent(ctx, store.AgentEventRecord{
+		Kind:          "blackboard_write",
+		RunID:         "run-p3-1",
+		TraceID:       "tr-1",
+		FromAgentJSON: `{"id":"researcher-1","role":"researcher"}`,
+		PayloadJSON:   `{"key":"hypotheses","pointer":"bb://run-p3-1/v1","sha256":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}`,
+		Timestamp:     "2026-12-11T00:00:02Z",
+	})
+	if err != nil || ev2.Seq <= ev1.Seq {
+		t.Fatalf("SaveAgentEvent 2: ev=%+v err=%v", ev2, err)
+	}
+
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	reopened, err := store.OpenSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer func() { _ = reopened.Close() }()
+
+	apr, ok, err := reopened.GetApproval(ctx, "apr-1")
+	if err != nil || !ok || apr.Tool != "open_pr" {
+		t.Fatalf("GetApproval: apr=%+v ok=%v err=%v", apr, ok, err)
+	}
+	aprs, err := reopened.ListApprovals(ctx, "pending", "run-p3-1")
+	if err != nil || len(aprs) != 1 {
+		t.Fatalf("ListApprovals: aprs=%+v err=%v", aprs, err)
+	}
+
+	activeGrants, err := reopened.ListGrants(ctx, "run-p3-1", true)
+	if err != nil || len(activeGrants) != 1 || activeGrants[0].ID != "gr-1" {
+		t.Fatalf("ListGrants(activeOnly=true): grants=%+v err=%v", activeGrants, err)
+	}
+
+	replayed, err := reopened.ListAgentEvents(ctx, "run-p3-1", ev1.Seq, "", 10)
+	if err != nil || len(replayed) != 1 || replayed[0].Kind != "blackboard_write" {
+		t.Fatalf("ListAgentEvents(after_seq): events=%+v err=%v", replayed, err)
+	}
+	filtered, err := reopened.ListAgentEvents(ctx, "run-p3-1", 0, "agent_message", 10)
+	if err != nil || len(filtered) != 1 || filtered[0].Seq != ev1.Seq {
+		t.Fatalf("ListAgentEvents(kind): events=%+v err=%v", filtered, err)
+	}
+}

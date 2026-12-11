@@ -21,6 +21,7 @@ var allowedExecPackages = map[string]string{
 }
 
 var allowedHTTPPackages = map[string]string{
+	"internal/api":      "daemon control-plane HTTP and SSE server handlers (server-only, no outbound client calls)",
 	"internal/egress":   "daemon-owned forward/CONNECT HTTP egress proxy with allowlist and SSRF checks",
 	"internal/executor": "execution broker remote provider adapters (when implemented)",
 }

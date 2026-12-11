@@ -10,10 +10,11 @@ LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.dat
 
 GOLANGCI_LINT_VERSION := v2.15.0
 GOLANGCI_LINT := $(shell command -v golangci-lint 2>/dev/null)
+VACUUM_VERSION := v0.43.0
 
-.PHONY: lint test fuzz-smoke build build-all test-docker clean
+.PHONY: lint openapi-lint test fuzz-smoke build build-all test-docker clean
 
-lint:
+lint: openapi-lint
 	go vet ./...
 ifdef GOLANGCI_LINT
 	$(GOLANGCI_LINT) fmt --diff ./...
@@ -22,6 +23,10 @@ else
 	GOTOOLCHAIN=go1.27.4 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) fmt --diff ./...
 	GOTOOLCHAIN=go1.27.4 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run ./...
 endif
+
+openapi-lint:
+	go test -race -count=1 -run '^(TestOpenAPISpecValid|TestContractFailsOnSpecDeviation)$$' ./internal/api
+	GOTOOLCHAIN=go1.27.4 go run github.com/daveshanley/vacuum@$(VACUUM_VERSION) lint -r .vacuum.yaml -n warn --min-score 80 -b -q --no-update-check schemas/openapi.yaml
 
 test:
 	go test -race -count=1 ./...
