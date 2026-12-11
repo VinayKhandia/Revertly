@@ -32,7 +32,7 @@ func TestRootCommandSubcommands(t *testing.T) {
 	}
 	slices.Sort(names)
 
-	want := []string{"daemon", "decide", "egress", "hook", "init", "log", "policy", "reconcile", "run", "token", "verify", "version"}
+	want := []string{"daemon", "decide", "egress", "hook", "init", "log", "policy", "preview", "reconcile", "run", "token", "verify", "version"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("expected subcommands %v, got %v", want, names)
 	}

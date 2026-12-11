@@ -1,0 +1,58 @@
+=== Revertly Action Preview ===
+Run ID:         run-golden-1
+Tool:           open_pr
+Effect Class:   deferrable (effective: deferrable)
+Provenance:     repo_content
+Snapshot ID:    snap-golden-1
+Policy Version: sha256:pv-golden-1
+Action Digest:  sha256:e15cf50efd12ee78574da37f91a812381129e6df0cac065825d5c8019e123bad
+What Will Happen:
+  Stage deferred pull request "Fix auth" for branch "fix/auth" targeting "main" in outbox for run run-golden-1; created only at commit (class: deferrable).
+
+--- Command Dry-Run ---
+  (none)
+
+--- Outbox Summary ---
+  #1 [staged] contract=open_pr class=deferrable target=org/revertly (fix/auth -> main) key=fix/auth params={"base":"main","branch":"fix/auth","repo":"org/revertly","title":"Fix auth token handling"}
+  #2 [staged] contract=send_message class=deferrable target=#release-alerts key=msg-release-1 params={"body":"PR ready for review","recipient":"#release-alerts"}
+
+--- File Diff vs Snapshot ---
+  Changed Files (4): assets/logo.bin, notes/added.md, obsolete.txt, src/app.go
+  Binary Files (1):  assets/logo.bin
+diff --git a/assets/logo.bin b/assets/logo.bin
+Binary files a/assets/logo.bin and b/assets/logo.bin differ
+diff --git a/notes/added.md b/notes/added.md
+--- /dev/null
++++ b/notes/added.md
+@@ -0,0 +1,2 @@
++# Added Note
++Line 2
+diff --git a/obsolete.txt b/obsolete.txt
+--- a/obsolete.txt
++++ /dev/null
+@@ -1,1 +0,0 @@
+-remove me
+diff --git a/src/app.go b/src/app.go
+--- a/src/app.go
++++ b/src/app.go
+@@ -1,5 +1,9 @@
+ package app
+ 
+ func Version() string {
+-	return "v1"
++	return "v2"
+ }
++
++func Healthy() bool {
++	return true
++}
+
+--- Run Summary ---
+  State:          awaiting_approval
+  Files Changed:  4
+  Commands Run:   gofmt -w src/app.go | git push --force origin main
+  Tests Run:      go test ./src/...
+  Staged Effects: 2
+  Budget/Cost:    actions=4 external=2 cost=$0.42
+  Decisions:      allow=3, ask=0, deny=1
+  Agents:         coder-1(developer msg=0 task=1 bb=0 eval=0 lesson=0); researcher-1(researcher msg=1 task=0 bb=0 eval=0 lesson=0); verifier-1(tester msg=0 task=0 bb=0 eval=1 lesson=0)

@@ -98,6 +98,7 @@ func newRootCmd(info buildInfo) *cobra.Command {
 		newLogCmd(),
 		newVerifyCmd(),
 		newPolicyCmd(),
+		newPreviewCmd(),
 		newReconcileCmd(),
 		newRunCmd(),
 	)
