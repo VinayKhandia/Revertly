@@ -68,7 +68,7 @@ func evaluateInvariants(act action.Action, effClass contracts.EffectClass, tree 
 		}
 		if s.Bin == "rm" || s.Bin == "mv" || s.Bin == "cp" || s.Bin == "chmod" || s.Bin == "chown" ||
 			s.Bin == "ln" || s.Bin == "touch" || s.Bin == "sed" || s.Bin == "sqlite3" {
-			for _, arg := range s.Argv[1:] {
+			for _, arg := range positionalArgs(s.Argv) {
 				if isProtectedPath(arg) {
 					return DecisionDeny, "invariant: command targets protected Revertly or agent config path", true
 				}
@@ -89,7 +89,7 @@ func evaluateInvariants(act action.Action, effClass contracts.EffectClass, tree 
 		return DecisionDeny, "invariant: reading secret path without explicit grant", true
 	}
 	for _, s := range tree.AllSimple() {
-		for _, arg := range s.Argv[1:] {
+		for _, arg := range positionalArgs(s.Argv) {
 			if isSecretPath(arg) && !isGrantedPath(arg, grantedSecretPaths) {
 				return DecisionDeny, "invariant: command accesses secret path without explicit grant", true
 			}
@@ -163,4 +163,11 @@ func isGrantedPath(p string, grants []string) bool {
 func targetsRevertlyDaemon(argv []string) bool {
 	joined := strings.ToLower(strings.Join(argv, " "))
 	return strings.Contains(joined, "revertly")
+}
+
+func positionalArgs(argv []string) []string {
+	if len(argv) <= 1 {
+		return nil
+	}
+	return argv[1:]
 }

@@ -221,6 +221,9 @@ func (a *analyzer) parseInto(input string, depth int) []Node {
 		}
 		nodes = append(nodes, a.walkStmt(stmt, depth)...)
 	}
+	if len(file.Stmts) == 0 {
+		a.markUnknown("no executable statements in command")
+	}
 	return nodes
 }
 
@@ -241,10 +244,10 @@ func (a *analyzer) walkStmt(stmt *syntax.Stmt, depth int) []Node {
 	}
 	var redirs []Redirect
 	var extraNodes []Node
-	hasHereString := false
+	hasHereInput := false
 	for _, r := range stmt.Redirs {
-		if r.Op == syntax.WordHdoc {
-			hasHereString = true
+		if r.Op == syntax.WordHdoc || r.Op == syntax.Hdoc || r.Op == syntax.DashHdoc {
+			hasHereInput = true
 		}
 		if r.Word != nil {
 			ra, nested := a.resolveWord(r.Word, depth)
@@ -259,18 +262,20 @@ func (a *analyzer) walkStmt(stmt *syntax.Stmt, depth int) []Node {
 
 	var cmdNodes []Node
 	if stmt.Cmd != nil {
-		cmdNodes = a.walkCmd(stmt.Cmd, depth, redirs, hasHereString)
+		cmdNodes = a.walkCmd(stmt.Cmd, depth, redirs, hasHereInput)
+	} else if len(redirs) > 0 {
+		cmdNodes = []Node{Simple{Redirects: redirs}}
 	}
 	return append(extraNodes, cmdNodes...)
 }
 
-func (a *analyzer) walkCmd(cmd syntax.Command, depth int, redirs []Redirect, hasHereString bool) []Node {
+func (a *analyzer) walkCmd(cmd syntax.Command, depth int, redirs []Redirect, hasHereInput bool) []Node {
 	if !a.countNode() {
 		return nil
 	}
 	switch c := cmd.(type) {
 	case *syntax.CallExpr:
-		return a.walkCallExpr(c, depth, redirs, hasHereString)
+		return a.walkCallExpr(c, depth, redirs, hasHereInput)
 	case *syntax.BinaryCmd:
 		return a.walkBinaryCmd(c, depth)
 	case *syntax.Subshell:
@@ -292,18 +297,67 @@ func (a *analyzer) walkCmd(cmd syntax.Command, depth int, redirs []Redirect, has
 		out := a.walkStmtList(c.Cond, depth)
 		return append(out, a.walkStmtList(c.Do, depth)...)
 	case *syntax.ForClause:
-		return a.walkStmtList(c.Do, depth)
+		var out []Node
+		if c.Select {
+			a.markUnknown("unsupported select loop")
+		}
+		switch lp := c.Loop.(type) {
+		case *syntax.WordIter:
+			for _, w := range lp.Items {
+				_, nested := a.resolveWord(w, depth)
+				out = append(out, nested...)
+			}
+		case *syntax.CStyleLoop:
+			out = append(out, a.walkArithmExpr(lp.Init, depth)...)
+			out = append(out, a.walkArithmExpr(lp.Cond, depth)...)
+			out = append(out, a.walkArithmExpr(lp.Post, depth)...)
+		}
+		return append(out, a.walkStmtList(c.Do, depth)...)
 	case *syntax.CaseClause:
 		var out []Node
+		if c.Word != nil {
+			_, nested := a.resolveWord(c.Word, depth)
+			out = append(out, nested...)
+		}
 		for _, it := range c.Items {
+			for _, pat := range it.Patterns {
+				_, nested := a.resolveWord(pat, depth)
+				out = append(out, nested...)
+			}
 			out = append(out, a.walkStmtList(it.Stmts, depth)...)
 		}
 		return out
 	case *syntax.CoprocClause:
-		return a.walkStmt(c.Stmt, depth)
+		var out []Node
+		if c.Name != nil {
+			_, nested := a.resolveWord(c.Name, depth)
+			out = append(out, nested...)
+		}
+		return append(out, a.walkStmt(c.Stmt, depth)...)
 	case *syntax.FuncDecl:
 		return a.walkStmt(c.Body, depth)
+	case *syntax.DeclClause:
+		var out []Node
+		for _, assign := range c.Args {
+			_, _, nakedStatic, nested := a.walkAssign(assign, depth)
+			out = append(out, nested...)
+			if assign.Naked && assign.Name == nil && !nakedStatic {
+				a.markUnknown("dynamic declaration argument")
+			}
+		}
+		return out
+	case *syntax.ArithmCmd:
+		return a.walkArithmExpr(c.X, depth)
+	case *syntax.TestClause:
+		return a.walkTestExpr(c.X, depth)
+	case *syntax.LetClause:
+		var out []Node
+		for _, expr := range c.Exprs {
+			out = append(out, a.walkArithmExpr(expr, depth)...)
+		}
+		return out
 	default:
+		a.markUnknown(fmt.Sprintf("unsupported command node %T", cmd))
 		return nil
 	}
 }
@@ -375,18 +429,47 @@ type resolvedArg struct {
 	hasProcSubst bool
 }
 
+func (a *analyzer) walkAssign(assign *syntax.Assign, depth int) (envEntry string, hasValue, valueStatic bool, nodes []Node) {
+	if assign == nil {
+		return "", false, true, nil
+	}
+	valueStatic = true
+	if assign.Index != nil {
+		nodes = append(nodes, a.walkArithmExpr(assign.Index, depth)...)
+	}
+	name := ""
+	if assign.Name != nil {
+		name = assign.Name.Value
+	}
+	if assign.Value != nil {
+		ra, nested := a.resolveWord(assign.Value, depth)
+		nodes = append(nodes, nested...)
+		envEntry = name + "=" + ra.text
+		hasValue = true
+		valueStatic = ra.static
+	}
+	if assign.Array != nil {
+		for _, elem := range assign.Array.Elems {
+			if elem.Index != nil {
+				nodes = append(nodes, a.walkArithmExpr(elem.Index, depth)...)
+			}
+			if elem.Value != nil {
+				_, nested := a.resolveWord(elem.Value, depth)
+				nodes = append(nodes, nested...)
+			}
+		}
+	}
+	return envEntry, hasValue, valueStatic, nodes
+}
+
 func (a *analyzer) walkCallExpr(call *syntax.CallExpr, depth int, redirs []Redirect, hasHereString bool) []Node {
 	var envList []string
 	var preNodes []Node
 	for _, assign := range call.Assigns {
-		name := ""
-		if assign.Name != nil {
-			name = assign.Name.Value
-		}
-		if assign.Value != nil {
-			ra, nested := a.resolveWord(assign.Value, depth)
-			preNodes = append(preNodes, nested...)
-			envList = append(envList, name+"="+ra.text)
+		envEntry, hasVal, _, nested := a.walkAssign(assign, depth)
+		preNodes = append(preNodes, nested...)
+		if hasVal {
+			envList = append(envList, envEntry)
 		}
 	}
 	if len(call.Args) == 0 {
@@ -458,11 +541,11 @@ func (a *analyzer) buildSimple(resolved []resolvedArg, argv, env []string, redir
 		}
 	}
 
-	s.Children = a.unwrapCommand(bin, resolved, argv, depth, &s)
+	s.Children = a.unwrapCommand(bin, resolved, argv, depth, hasHereString, &s)
 	return s
 }
 
-func (a *analyzer) unwrapCommand(bin string, resolved []resolvedArg, argv []string, depth int, parent *Simple) []Node {
+func (a *analyzer) unwrapCommand(bin string, resolved []resolvedArg, argv []string, depth int, hasHereString bool, parent *Simple) []Node {
 	if len(argv) <= 1 {
 		return nil
 	}
@@ -479,32 +562,32 @@ func (a *analyzer) unwrapCommand(bin string, resolved []resolvedArg, argv []stri
 	case bin == "sudo":
 		return a.unwrapSlice(skipFlagsWithValues(argv[1:], map[string]bool{
 			"-u": true, "-g": true, "-C": true, "-D": true, "-R": true, "-T": true, "-h": true, "-p": true, "-r": true, "-t": true, "-U": true,
-		}), resolved, argv, depth)
+		}), resolved, argv, depth, hasHereString)
 	case bin == "doas":
-		return a.unwrapSlice(skipFlagsWithValues(argv[1:], map[string]bool{"-u": true, "-C": true}), resolved, argv, depth)
+		return a.unwrapSlice(skipFlagsWithValues(argv[1:], map[string]bool{"-u": true, "-C": true}), resolved, argv, depth, hasHereString)
 	case bin == "env":
-		return a.unwrapEnv(resolved, argv, depth)
+		return a.unwrapEnv(resolved, argv, depth, hasHereString)
 	case bin == "nohup":
-		return a.unwrapSlice(skipFlagsWithValues(argv[1:], nil), resolved, argv, depth)
+		return a.unwrapSlice(skipFlagsWithValues(argv[1:], nil), resolved, argv, depth, hasHereString)
 	case bin == "time":
-		return a.unwrapSlice(skipFlagsWithValues(argv[1:], map[string]bool{"-o": true, "-f": true}), resolved, argv, depth)
+		return a.unwrapSlice(skipFlagsWithValues(argv[1:], map[string]bool{"-o": true, "-f": true}), resolved, argv, depth, hasHereString)
 	case bin == "timeout":
 		idx := skipFlagsWithValues(argv[1:], map[string]bool{"-k": true, "-s": true, "--kill-after": true, "--signal": true})
 		if idx < len(argv) {
 			idx++ // skip duration positional arg
 		}
-		return a.unwrapSlice(idx, resolved, argv, depth)
+		return a.unwrapSlice(idx, resolved, argv, depth, hasHereString)
 	case bin == "nice":
-		return a.unwrapSlice(skipFlagsWithValues(argv[1:], map[string]bool{"-n": true, "--adjustment": true}), resolved, argv, depth)
+		return a.unwrapSlice(skipFlagsWithValues(argv[1:], map[string]bool{"-n": true, "--adjustment": true}), resolved, argv, depth, hasHereString)
 	case bin == "ionice":
-		return a.unwrapSlice(skipFlagsWithValues(argv[1:], map[string]bool{"-c": true, "-n": true, "-p": true, "-P": true, "-u": true}), resolved, argv, depth)
+		return a.unwrapSlice(skipFlagsWithValues(argv[1:], map[string]bool{"-c": true, "-n": true, "-p": true, "-P": true, "-u": true}), resolved, argv, depth, hasHereString)
 	case bin == "watch":
 		idx := skipFlagsWithValues(argv[1:], map[string]bool{"-n": true, "-d": true, "--interval": true, "--differences": true})
-		return a.unwrapSlice(idx, resolved, argv, depth)
+		return a.unwrapSlice(idx, resolved, argv, depth, hasHereString)
 	case bin == "xargs":
 		return a.unwrapSlice(skipFlagsWithValues(argv[1:], map[string]bool{
 			"-I": true, "-J": true, "-L": true, "-l": true, "-n": true, "-P": true, "-s": true, "-E": true, "-e": true, "-d": true, "-a": true, "-R": true,
-		}), resolved, argv, depth)
+		}), resolved, argv, depth, hasHereString)
 	case bin == "find":
 		return a.unwrapFindExec(resolved, argv, depth)
 	default:
@@ -532,7 +615,7 @@ func (a *analyzer) unwrapShellFlagC(resolved []resolvedArg, argv []string, depth
 	return nil
 }
 
-func (a *analyzer) unwrapEnv(resolved []resolvedArg, argv []string, depth int) []Node {
+func (a *analyzer) unwrapEnv(resolved []resolvedArg, argv []string, depth int, hasHereString bool) []Node {
 	args := argv[1:]
 	valueFlags := map[string]bool{"-u": true, "-C": true, "-S": true, "--unset": true, "--chdir": true, "--split-string": true}
 	i := 0
@@ -560,7 +643,7 @@ func (a *analyzer) unwrapEnv(resolved []resolvedArg, argv []string, depth int) [
 		}
 		break
 	}
-	return a.unwrapSlice(1+i, resolved, argv, depth)
+	return a.unwrapSlice(1+i, resolved, argv, depth, hasHereString)
 }
 
 func (a *analyzer) unwrapFindExec(resolved []resolvedArg, argv []string, depth int) []Node {
@@ -588,7 +671,7 @@ func (a *analyzer) unwrapFindExec(resolved []resolvedArg, argv []string, depth i
 	return out
 }
 
-func (a *analyzer) unwrapSlice(startIdx int, resolved []resolvedArg, argv []string, depth int) []Node {
+func (a *analyzer) unwrapSlice(startIdx int, resolved []resolvedArg, argv []string, depth int, hasHereString bool) []Node {
 	if startIdx <= 0 || startIdx >= len(argv) {
 		return nil
 	}
@@ -601,7 +684,7 @@ func (a *analyzer) unwrapSlice(startIdx int, resolved []resolvedArg, argv []stri
 	if !subRes[0].static {
 		a.markUnknown("dynamic wrapped command name")
 	}
-	return []Node{a.buildSimple(subRes, subArgv, nil, nil, false, !subRes[0].static, depth+1)}
+	return []Node{a.buildSimple(subRes, subArgv, nil, nil, hasHereString, !subRes[0].static, depth+1)}
 }
 
 func skipFlagsWithValues(args []string, valueFlags map[string]bool) int {
@@ -653,8 +736,18 @@ func (a *analyzer) resolveWord(w *syntax.Word, depth int) (resolvedArg, []Node) 
 				static = false
 				hasProcSubst = true
 				nested = append(nested, a.walkStmtList(p.Stmts, depth+1)...)
+			case *syntax.ExtGlob:
+				static = false
+				a.markUnknown("extended glob pattern in command")
+			case *syntax.ArithmExp:
+				static = false
+				nested = append(nested, a.walkArithmExpr(p.X, depth)...)
+			case *syntax.ParamExp:
+				static = false
+				nested = append(nested, a.walkParamExp(p, depth)...)
 			default:
 				static = false
+				a.markUnknown(fmt.Sprintf("unsupported word part %T", part))
 			}
 		}
 	}
@@ -666,6 +759,83 @@ func (a *analyzer) resolveWord(w *syntax.Word, depth int) (resolvedArg, []Node) 
 		}
 	}
 	return resolvedArg{text: b.String(), static: static, hasProcSubst: hasProcSubst}, nested
+}
+
+func (a *analyzer) walkParamExp(p *syntax.ParamExp, depth int) []Node {
+	if p == nil || !a.countNode() {
+		return nil
+	}
+	var nodes []Node
+	if p.NestedParam != nil {
+		_, n := a.resolveWord(&syntax.Word{Parts: []syntax.WordPart{p.NestedParam}}, depth)
+		nodes = append(nodes, n...)
+	}
+	if p.Index != nil {
+		nodes = append(nodes, a.walkArithmExpr(p.Index, depth)...)
+	}
+	if p.Slice != nil {
+		nodes = append(nodes, a.walkArithmExpr(p.Slice.Offset, depth)...)
+		nodes = append(nodes, a.walkArithmExpr(p.Slice.Length, depth)...)
+	}
+	if p.Repl != nil {
+		if p.Repl.Orig != nil {
+			_, n := a.resolveWord(p.Repl.Orig, depth)
+			nodes = append(nodes, n...)
+		}
+		if p.Repl.With != nil {
+			_, n := a.resolveWord(p.Repl.With, depth)
+			nodes = append(nodes, n...)
+		}
+	}
+	if p.Exp != nil && p.Exp.Word != nil {
+		_, n := a.resolveWord(p.Exp.Word, depth)
+		nodes = append(nodes, n...)
+	}
+	return nodes
+}
+
+func (a *analyzer) walkArithmExpr(expr syntax.ArithmExpr, depth int) []Node {
+	if expr == nil || !a.countNode() {
+		return nil
+	}
+	switch e := expr.(type) {
+	case *syntax.BinaryArithm:
+		out := a.walkArithmExpr(e.X, depth)
+		return append(out, a.walkArithmExpr(e.Y, depth)...)
+	case *syntax.UnaryArithm:
+		return a.walkArithmExpr(e.X, depth)
+	case *syntax.ParenArithm:
+		return a.walkArithmExpr(e.X, depth)
+	case *syntax.FlagsArithm:
+		return a.walkArithmExpr(e.X, depth)
+	case *syntax.Word:
+		_, nested := a.resolveWord(e, depth)
+		return nested
+	default:
+		a.markUnknown(fmt.Sprintf("unsupported arithmetic expression %T", expr))
+		return nil
+	}
+}
+
+func (a *analyzer) walkTestExpr(expr syntax.TestExpr, depth int) []Node {
+	if expr == nil || !a.countNode() {
+		return nil
+	}
+	switch e := expr.(type) {
+	case *syntax.BinaryTest:
+		out := a.walkTestExpr(e.X, depth)
+		return append(out, a.walkTestExpr(e.Y, depth)...)
+	case *syntax.UnaryTest:
+		return a.walkTestExpr(e.X, depth)
+	case *syntax.ParenTest:
+		return a.walkTestExpr(e.X, depth)
+	case *syntax.Word:
+		_, nested := a.resolveWord(e, depth)
+		return nested
+	default:
+		a.markUnknown(fmt.Sprintf("unsupported test expression %T", expr))
+		return nil
+	}
 }
 
 func extractGitSubcmdAndFlags(argv []string) (string, []string) {

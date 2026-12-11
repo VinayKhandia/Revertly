@@ -97,6 +97,60 @@ func TestAnalyzeSpecifics(t *testing.T) {
 	if !bigTree.HasUnknown() {
 		t.Fatal("expected >64KB input to be Unknown")
 	}
+
+	// Regression tests for bypass/obfuscation forms discovered via fuzzing/audit.
+	unknownInputs := []string{
+		"0 !(git push --force)",
+		"echo @(git push --force)",
+		"bash <<EOF\ngit push --force\nEOF",
+		"sudo bash <<EOF\ngit push --force\nEOF",
+		"# git push --force",
+	}
+	for _, in := range unknownInputs {
+		tr, analyzeErr := cmdparse.Analyze(in)
+		if analyzeErr != nil {
+			t.Fatalf("Analyze(%q): %v", in, analyzeErr)
+		}
+		if !tr.HasUnknown() {
+			t.Fatalf("expected %q to fail closed with Unknown=true, got tree=%+v", in, tr)
+		}
+	}
+
+	nestedGitPushInputs := []string{
+		"export A=$(git push --force)",
+		"[[ -n $(git push --force) ]]",
+		"echo $(( $(git push --force) ))",
+		"for x in $(git push --force); do :; done",
+		"A=($(git push --force))",
+	}
+	for _, in := range nestedGitPushInputs {
+		tr, analyzeErr := cmdparse.Analyze(in)
+		if analyzeErr != nil {
+			t.Fatalf("Analyze(%q): %v", in, analyzeErr)
+		}
+		foundGitPush := false
+		for _, s := range tr.AllSimple() {
+			if s.Bin == "git" && s.Subcmd == "push" {
+				foundGitPush = true
+				break
+			}
+		}
+		if !foundGitPush && !tr.HasUnknown() {
+			t.Fatalf("expected %q to extract git push or mark Unknown, got %+v", in, tr)
+		}
+	}
+
+	// Bare redirects without a command must preserve Redirects cleanly.
+	redirTree, err := cmdparse.Analyze("0>0")
+	if err != nil {
+		t.Fatalf("Analyze(0>0): %v", err)
+	}
+	if redirTree.HasUnknown() {
+		t.Fatalf("expected 0>0 not to be Unknown, got %+v", redirTree)
+	}
+	if simples := redirTree.AllSimple(); len(simples) != 1 || len(simples[0].Redirects) != 1 {
+		t.Fatalf("expected 1 Simple with 1 redirect for 0>0, got %+v", simples)
+	}
 }
 
 func FuzzAnalyze(f *testing.F) {
@@ -116,19 +170,168 @@ func FuzzAnalyze(f *testing.F) {
 		if err != nil {
 			t.Fatalf("Analyze error: %v", err)
 		}
-		if strings.Contains(input, "git push --force") && !strings.Contains(input, `"git push --force"`) && !strings.Contains(input, `'git push --force'`) {
-			if !tree.HasUnknown() {
-				found := false
-				for _, s := range tree.AllSimple() {
-					if s.Bin == "git" && s.Subcmd == "push" {
-						found = true
-						break
-					}
+		if hasUnquotedGitPushForce(input) && !tree.HasUnknown() {
+			foundCmd := false
+			foundPlainArgs := false
+			for _, s := range tree.AllSimple() {
+				if s.Bin == "git" && s.Subcmd == "push" {
+					foundCmd = true
+					break
 				}
-				if !found {
-					t.Fatalf("input containing unquoted git push --force yielded clean tree without git push: %q", input)
+				if !isWrapperOrShellBin(s.Bin) && s.Bin != "git" && len(s.Argv) > 1 && hasConsecutiveArgs(s.Argv[1:], "git", "push", "--force") {
+					foundPlainArgs = true
 				}
+			}
+			if !foundCmd && !foundPlainArgs {
+				t.Fatalf("input containing unquoted git push --force yielded clean tree without git push: %q", input)
 			}
 		}
 	})
+}
+
+func hasUnquotedGitPushForce(input string) bool {
+	const needle = "git push --force"
+	type ctxKind int
+	const (
+		ctxNormal ctxKind = iota
+		ctxDouble
+		ctxCmdSubst
+	)
+	stack := []ctxKind{ctxNormal}
+	inSingle := false
+	inAnsiC := false
+	inComment := false
+	atWordBoundary := true
+
+	for i := 0; i < len(input); i++ {
+		c := input[i]
+		if inComment {
+			if c == '\n' {
+				inComment = false
+				atWordBoundary = true
+			}
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+				atWordBoundary = false
+			}
+			continue
+		}
+		if inAnsiC {
+			if c == '\\' {
+				i++
+				continue
+			}
+			if c == '\'' {
+				inAnsiC = false
+				atWordBoundary = false
+			}
+			continue
+		}
+
+		top := stack[len(stack)-1]
+		if top != ctxDouble {
+			if atWordBoundary && strings.HasPrefix(input[i:], needle) {
+				prevOK := i == 0 || !isIdentPrefixByte(input[i-1])
+				end := i + len(needle)
+				nextOK := end == len(input) || !isIdentPrefixByte(input[end])
+				if prevOK && nextOK {
+					return true
+				}
+			}
+			if c == '#' && atWordBoundary {
+				inComment = true
+				continue
+			}
+			if c == '$' && i+1 < len(input) && input[i+1] == '\'' {
+				inAnsiC = true
+				atWordBoundary = false
+				i++
+				continue
+			}
+			if c == '\'' {
+				inSingle = true
+				atWordBoundary = false
+				continue
+			}
+		}
+
+		if c == '\\' {
+			i++
+			atWordBoundary = false
+			continue
+		}
+		if c == '"' {
+			if top == ctxDouble {
+				stack = stack[:len(stack)-1]
+			} else {
+				stack = append(stack, ctxDouble)
+			}
+			atWordBoundary = false
+			continue
+		}
+		if c == '$' && i+1 < len(input) && input[i+1] == '(' && (i+2 >= len(input) || input[i+2] != '(') {
+			stack = append(stack, ctxCmdSubst)
+			atWordBoundary = true
+			i++
+			continue
+		}
+		if c == ')' && top == ctxCmdSubst {
+			stack = stack[:len(stack)-1]
+			atWordBoundary = false
+			continue
+		}
+
+		if top == ctxDouble {
+			atWordBoundary = false
+			continue
+		}
+		atWordBoundary = isShellDelimiterByte(c)
+	}
+	return false
+}
+
+func isShellDelimiterByte(b byte) bool {
+	switch b {
+	case ' ', '\t', '\r', '\n', ';', '&', '|', '(', ')', '{', '}', '<', '>', '`':
+		return true
+	default:
+		return false
+	}
+}
+
+func isIdentPrefixByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+func hasConsecutiveArgs(args []string, target ...string) bool {
+	if len(args) < len(target) {
+		return false
+	}
+	for i := 0; i <= len(args)-len(target); i++ {
+		match := true
+		for j, want := range target {
+			if args[i+j] != want {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func isWrapperOrShellBin(bin string) bool {
+	switch bin {
+	case "sh", "bash", "zsh", "dash", "ksh",
+		"sudo", "doas", "env", "nohup", "time", "timeout", "nice", "ionice", "watch", "xargs", "find",
+		"eval", "source", ".", "python", "python3", "node", "perl", "ruby":
+		return true
+	default:
+		return false
+	}
 }

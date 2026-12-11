@@ -262,6 +262,37 @@ rules:
 	}
 }
 
+func TestBareRedirectDoesNotPanic(t *testing.T) {
+	t.Parallel()
+
+	eng, err := policy.NewEngine(filepath.Join("..", "..", "policies", "default.yaml"))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	for _, tc := range []struct {
+		cmd  string
+		want policy.Decision
+	}{
+		{"0>0", policy.DecisionDeny},
+		{"> .revertly/policy.yaml", policy.DecisionDeny},
+		{"> /dev/tcp/127.0.0.1/80", policy.DecisionDeny},
+	} {
+		tree, analyzeErr := cmdparse.Analyze(tc.cmd)
+		if analyzeErr != nil {
+			t.Fatalf("Analyze(%q): %v", tc.cmd, analyzeErr)
+		}
+		res := eng.Decide(action.Action{
+			Tool:       "0",
+			Params:     map[string]any{"command": tc.cmd, "path": tc.cmd},
+			Principal:  action.Principal{ID: "a1", Kind: "agent"},
+			Provenance: action.ProvenanceUserInstruction,
+		}, contracts.EffectReversible, tree, policy.RunContext{})
+		if res.Decision != tc.want {
+			t.Fatalf("Decide(%q) = %q, want %q (%s)", tc.cmd, res.Decision, tc.want, res.Reason)
+		}
+	}
+}
+
 func FuzzDecide(f *testing.F) {
 	eng, err := policy.NewEngine(filepath.Join("..", "..", "policies", "default.yaml"))
 	if err != nil {
@@ -269,6 +300,7 @@ func FuzzDecide(f *testing.F) {
 	}
 	f.Add("Bash", "git push --force")
 	f.Add("edit_file", ".claude/settings.json")
+	f.Add("0", "0>0")
 
 	f.Fuzz(func(t *testing.T, tool, cmd string) {
 		tree, _ := cmdparse.Analyze(cmd)
