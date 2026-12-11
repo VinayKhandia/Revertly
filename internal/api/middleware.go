@@ -14,11 +14,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/your-org/revertly/internal/approval"
 )
 
 type ctxKey string
 
-const requestIDCtxKey ctxKey = "revertly_request_id"
+const (
+	requestIDCtxKey ctxKey = "revertly_request_id"
+	approverCtxKey  ctxKey = "revertly_approver"
+)
 
 // ErrorDetail provides structured error details in API error responses.
 type ErrorDetail struct {
@@ -74,6 +79,39 @@ func newRequestID() string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return "req-" + hex.EncodeToString(b[:])
+}
+
+func approverFromContext(ctx context.Context) approval.Approver {
+	ap, _ := ctx.Value(approverCtxKey).(approval.Approver)
+	return ap
+}
+
+func requireApprovalCredential(creds map[string]approval.Approver, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		const prefix = "Bearer "
+		if !strings.HasPrefix(auth, prefix) {
+			writeError(w, r, http.StatusUnauthorized, "unauthorized", "missing bearer token", nil)
+			return
+		}
+		got := strings.TrimPrefix(auth, prefix)
+		var (
+			matched         bool
+			matchedApprover approval.Approver
+		)
+		for tok, ap := range creds {
+			if subtle.ConstantTimeCompare([]byte(got), []byte(tok)) == 1 {
+				matched = true
+				matchedApprover = ap
+			}
+		}
+		if !matched {
+			writeError(w, r, http.StatusUnauthorized, "unauthorized", "invalid bearer token", nil)
+			return
+		}
+		ctx := context.WithValue(r.Context(), approverCtxKey, matchedApprover)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 func requireBearerToken(expected string, next http.Handler) http.Handler {

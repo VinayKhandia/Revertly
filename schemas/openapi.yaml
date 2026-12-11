@@ -314,6 +314,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
         "422":
@@ -600,6 +602,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "413":
           $ref: "#/components/responses/PayloadTooLarge"
         "422":
@@ -1739,7 +1743,9 @@ components:
       required:
         - id
         - run_id
+        - kind
         - action_digest
+        - preview_ref
         - tool
         - effect_class
         - provenance
@@ -1756,9 +1762,20 @@ components:
           type: string
         run_id:
           type: string
+        kind:
+          type: string
+          enum:
+            - action
+            - commit
+            - tool_definition_changed
+            - crew_escalation
+            - lesson
         action_digest:
           type: string
           pattern: "^sha256:[0-9a-f]{64}$"
+        preview_ref:
+          type: string
+          minLength: 1
         tool:
           type: string
         effect_class:
@@ -1794,6 +1811,11 @@ components:
             - consumed
         approved_by:
           type: string
+        approved_role:
+          type: string
+          enum:
+            - owner
+            - reviewer
         reason:
           type: string
         expires_at:
@@ -1846,23 +1868,18 @@ components:
       type: object
       additionalProperties: false
       required:
-        - approved_by
+        - digest
       properties:
-        approved_by:
+        digest:
           type: string
-          minLength: 1
+          pattern: "^sha256:[0-9a-f]{64}$"
         reason:
           type: string
 
     RejectRequest:
       type: object
       additionalProperties: false
-      required:
-        - rejected_by
       properties:
-        rejected_by:
-          type: string
-          minLength: 1
         reason:
           type: string
 
@@ -1925,6 +1942,12 @@ components:
           minLength: 1
         budget:
           $ref: "#/components/schemas/GrantBudget"
+        used_actions:
+          type: integer
+          minimum: 0
+        used_external_effects:
+          type: integer
+          minimum: 0
         expiry:
           type: string
           format: date-time
@@ -1959,6 +1982,12 @@ components:
           type: string
         budget:
           $ref: "#/components/schemas/GrantBudget"
+        used_actions:
+          type: integer
+          minimum: 0
+        used_external_effects:
+          type: integer
+          minimum: 0
         expiry:
           type: string
           format: date-time
@@ -1993,12 +2022,7 @@ components:
     RevokeGrantRequest:
       type: object
       additionalProperties: false
-      required:
-        - revoked_by
       properties:
-        revoked_by:
-          type: string
-          minLength: 1
         reason:
           type: string
 

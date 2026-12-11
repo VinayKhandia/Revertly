@@ -34,17 +34,18 @@ const (
 
 // Config configures separated Agent Plane and Approval Plane HTTP servers, timeouts, and limits.
 type Config struct {
-	Version            string
-	Commit             string
-	Date               string
-	AgentToken         string
-	ApprovalToken      string
-	ContractsDir       string
-	PolicyPaths        []string
-	MaxBodyBytes       int64
-	RequestTimeout     time.Duration
-	ListenerBufferSize int
-	SSEHistorySize     int
+	Version             string
+	Commit              string
+	Date                string
+	AgentToken          string
+	ApprovalToken       string
+	ApprovalCredentials map[string]approval.Approver
+	ContractsDir        string
+	PolicyPaths         []string
+	MaxBodyBytes        int64
+	RequestTimeout      time.Duration
+	ListenerBufferSize  int
+	SSEHistorySize      int
 }
 
 // Dependencies injects Revertly kernel services consumed by the HTTP API handlers.
@@ -76,14 +77,37 @@ type Server struct {
 }
 
 // NewServer validates configuration and dependencies and builds separated Agent and Approval handlers.
-// It fails closed when tokens are empty or identical across planes.
+// It fails closed when tokens are empty, malformed, or identical across planes.
 func NewServer(cfg Config, deps Dependencies) (*Server, error) {
-	if strings.TrimSpace(cfg.AgentToken) == "" || strings.TrimSpace(cfg.ApprovalToken) == "" {
-		return nil, errors.New("agent and approval bearer tokens must both be non-empty")
+	if strings.TrimSpace(cfg.AgentToken) == "" {
+		return nil, errors.New("agent bearer token must be non-empty")
 	}
-	if cfg.AgentToken == cfg.ApprovalToken {
-		return nil, errors.New("separation of duties invariant: agent and approval tokens must be distinct")
+	creds := make(map[string]approval.Approver, len(cfg.ApprovalCredentials)+1)
+	for tok, ap := range cfg.ApprovalCredentials {
+		if strings.TrimSpace(tok) == "" {
+			return nil, errors.New("approval credential token must be non-empty")
+		}
+		if tok == cfg.AgentToken {
+			return nil, errors.New("separation of duties invariant: agent and approval tokens must be distinct")
+		}
+		if strings.TrimSpace(ap.ID) == "" || !approval.ValidRole(ap.Role) {
+			return nil, fmt.Errorf("approval credential for %q must have non-empty id and valid role", ap.ID)
+		}
+		creds[tok] = ap
 	}
+	if strings.TrimSpace(cfg.ApprovalToken) != "" {
+		if cfg.ApprovalToken == cfg.AgentToken {
+			return nil, errors.New("separation of duties invariant: agent and approval tokens must be distinct")
+		}
+		if _, exists := creds[cfg.ApprovalToken]; !exists {
+			creds[cfg.ApprovalToken] = approval.Approver{ID: "operator", Role: approval.RoleOwner}
+		}
+	}
+	if len(creds) == 0 {
+		return nil, errors.New("at least one approval credential token is required")
+	}
+	cfg.ApprovalCredentials = creds
+
 	if deps.Store == nil || deps.Ledger == nil || deps.Runs == nil || deps.Outbox == nil || deps.Approvals == nil {
 		return nil, errors.New("store, ledger, runs, outbox, and approvals dependencies are required")
 	}
@@ -158,7 +182,7 @@ func (s *Server) buildAgentMux() *http.ServeMux {
 func (s *Server) buildApprovalMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	unary := func(fn http.HandlerFunc) http.Handler {
-		return requireBearerToken(s.cfg.ApprovalToken, withRequestTimeout(s.cfg.RequestTimeout, fn))
+		return requireApprovalCredential(s.cfg.ApprovalCredentials, withRequestTimeout(s.cfg.RequestTimeout, fn))
 	}
 
 	mux.Handle("GET /healthz", withRequestTimeout(s.cfg.RequestTimeout, http.HandlerFunc(s.handleHealthz)))
@@ -178,7 +202,7 @@ func (s *Server) buildApprovalMux() *http.ServeMux {
 	mux.Handle("GET /v1/policies", unary(s.handleReadPolicies))
 	mux.Handle("GET /v1/reports/shadow", unary(s.handleShadowReport))
 	// SSE bypasses buffered RequestTimeout so streams stay open indefinitely.
-	mux.Handle("GET /events", requireBearerToken(s.cfg.ApprovalToken, http.HandlerFunc(s.handleSSE)))
+	mux.Handle("GET /events", requireApprovalCredential(s.cfg.ApprovalCredentials, http.HandlerFunc(s.handleSSE)))
 	return mux
 }
 
@@ -315,10 +339,7 @@ func (s *Server) handlePostAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	act.WorkspaceRoot = runState.WorkspacePath
-	polVersion := s.deps.Policy.PolicyVersion()
-	if polVersion == "" {
-		polVersion = "phase0-inline"
-	}
+	polVersion := s.currentPolicyVersion()
 	digest, err := action.Digest(act, runState.SnapshotID, polVersion)
 	if err != nil {
 		writeError(w, r, http.StatusBadRequest, "canonicalize_failed", err.Error(), nil)
@@ -350,6 +371,27 @@ func (s *Server) handlePostAction(w http.ResponseWriter, r *http.Request) {
 		BudgetLimit:        map[string]any{},
 		GrantedSecretPaths: grantedPaths,
 	})
+
+	if !res.Shadow && res.Decision == policy.DecisionAsk {
+		planID, _ := act.Params["plan_id"].(string)
+		scopeRes, scopeErr := s.deps.Approvals.CheckAndConsumeScope(r.Context(), approval.ScopeCheckRequest{
+			RunID:       act.RunID,
+			PlanID:      strings.TrimSpace(planID),
+			PrincipalID: act.Principal.ID,
+			EffectClass: declaredClass,
+			Paths:       approval.ExtractActionPaths(act.Params),
+			IsExternal:  declaredClass == contracts.EffectDeferrable || declaredClass == contracts.EffectCompensatable,
+		})
+		if scopeErr != nil {
+			writeError(w, r, http.StatusInternalServerError, "approval_error", scopeErr.Error(), nil)
+			return
+		}
+		if scopeRes.WithinScope {
+			res.Decision = policy.DecisionAllow
+			res.Reason = scopeRes.Reason
+			res.Reasons = append(res.Reasons, scopeRes.Reason)
+		}
+	}
 
 	ledgerPayloadMap := map[string]any{
 		"run_id":        act.RunID,
@@ -404,6 +446,7 @@ func (s *Server) handlePostAction(w http.ResponseWriter, r *http.Request) {
 	if res.Decision == policy.DecisionAsk || outboxID != "" {
 		aprRec, aprErr := s.deps.Approvals.CreatePending(r.Context(), approval.CreatePendingRequest{
 			RunID:         act.RunID,
+			Kind:          approval.KindAction,
 			Action:        act,
 			EffectClass:   declaredClass,
 			ActionDigest:  digest,
@@ -493,6 +536,17 @@ func (s *Server) handleCommitRun(w http.ResponseWriter, r *http.Request) {
 	if run.IsTerminal(curRun.State) {
 		writeError(w, r, http.StatusConflict, "conflict", fmt.Sprintf("run %s is terminal (%s)", runID, curRun.State), nil)
 		return
+	}
+
+	if aprCur, getErr := s.deps.Approvals.Get(r.Context(), req.ApprovalID); getErr == nil {
+		curPolVer := s.currentPolicyVersion()
+		if aprCur.SnapshotID != curRun.SnapshotID || aprCur.PolicyVersion != curPolVer {
+			_, _ = s.deps.Ledger.AppendEvent(r.Context(), "approval", aprCur.Tool, "deny",
+				"snapshot or policy changed since preview; new approval required",
+				fmt.Sprintf(`{"approval_id":%q,"run_id":%q}`, aprCur.ID, aprCur.RunID))
+			s.mapApprovalErr(w, r, approval.ErrNewRequestRequired)
+			return
+		}
 	}
 
 	apr, err := s.deps.Approvals.ConsumeForCommit(r.Context(), runID, req.ApprovalID, req.ApprovalDigest)
@@ -808,14 +862,15 @@ func (s *Server) handleApprovalPreview(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	approver := approverFromContext(r.Context())
 	raw, err := readBoundedBody(w, r, s.cfg.MaxBodyBytes)
 	if err != nil {
 		s.handleBodyReadErr(w, r, err)
 		return
 	}
 	var req struct {
-		ApprovedBy string `json:"approved_by"`
-		Reason     string `json:"reason"`
+		Digest string `json:"digest"`
+		Reason string `json:"reason"`
 	}
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
@@ -823,39 +878,59 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
 		return
 	}
+	if strings.TrimSpace(req.Digest) == "" {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "digest is required", nil)
+		return
+	}
 
-	apr, err := s.deps.Approvals.Approve(r.Context(), id, req.ApprovedBy, req.Reason)
+	if aprCur, getErr := s.deps.Approvals.Get(r.Context(), id); getErr == nil && aprCur.Status == approval.StatusPending {
+		if curRun, runErr := s.deps.Runs.Get(r.Context(), aprCur.RunID); runErr == nil {
+			curPolVer := s.currentPolicyVersion()
+			if aprCur.SnapshotID != curRun.SnapshotID || aprCur.PolicyVersion != curPolVer {
+				_, _ = s.deps.Ledger.AppendEvent(r.Context(), "approval", aprCur.Tool, "deny",
+					"snapshot or policy changed since preview; new approval required",
+					fmt.Sprintf(`{"approval_id":%q,"run_id":%q,"approver":%q}`, aprCur.ID, aprCur.RunID, approver.ID))
+				s.mapApprovalErr(w, r, approval.ErrNewRequestRequired)
+				return
+			}
+		}
+	}
+
+	apr, err := s.deps.Approvals.Approve(r.Context(), id, approver, req.Digest, req.Reason)
 	if err != nil {
 		s.mapApprovalErr(w, r, err)
 		return
 	}
 	s.hub.Publish("approval", apr.RunID, map[string]any{
-		"approval_id": apr.ID,
-		"status":      string(apr.Status),
-		"approved_by": apr.ApprovedBy,
+		"approval_id":   apr.ID,
+		"status":        string(apr.Status),
+		"approved_by":   apr.ApprovedBy,
+		"approved_role": string(apr.ApprovedRole),
 	})
 	writeJSON(w, http.StatusOK, apr)
 }
 
 func (s *Server) handleReject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	approver := approverFromContext(r.Context())
 	raw, err := readBoundedBody(w, r, s.cfg.MaxBodyBytes)
 	if err != nil {
 		s.handleBodyReadErr(w, r, err)
 		return
 	}
 	var req struct {
-		RejectedBy string `json:"rejected_by"`
-		Reason     string `json:"reason"`
+		Reason string `json:"reason"`
 	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
-		return
+	if len(strings.TrimSpace(string(raw))) > 0 {
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+			return
+		}
 	}
 
-	apr, err := s.deps.Approvals.Reject(r.Context(), id, req.RejectedBy, req.Reason)
+	apr, err := s.deps.Approvals.Reject(r.Context(), id, approver.ID, req.Reason)
 	if err != nil {
 		s.mapApprovalErr(w, r, err)
 		return
@@ -880,10 +955,33 @@ func (s *Server) handleListGrants(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleIssueGrant(w http.ResponseWriter, r *http.Request) {
+	approver := approverFromContext(r.Context())
+	if approver.Role != approval.RoleOwner {
+		writeError(w, r, http.StatusForbidden, "forbidden", "only owner credentials may issue grants", nil)
+		return
+	}
 	raw, err := readBoundedBody(w, r, s.cfg.MaxBodyBytes)
 	if err != nil {
 		s.handleBodyReadErr(w, r, err)
 		return
+	}
+	var meta struct {
+		Principal struct {
+			ID string `json:"id"`
+		} `json:"principal"`
+		IssuedBy struct {
+			ID string `json:"id"`
+		} `json:"issued_by"`
+	}
+	if err := json.Unmarshal(raw, &meta); err == nil && meta.IssuedBy.ID != "" {
+		if meta.IssuedBy.ID != approver.ID {
+			writeError(w, r, http.StatusForbidden, "forbidden", "grant issued_by must match authenticated Approval Plane credential", nil)
+			return
+		}
+		if strings.EqualFold(meta.IssuedBy.ID, meta.Principal.ID) {
+			writeError(w, r, http.StatusForbidden, "forbidden", "separation of duties: agent cannot issue grant to itself", nil)
+			return
+		}
 	}
 	runID := strings.TrimSpace(r.URL.Query().Get("run_id"))
 	gr, err := s.deps.Approvals.IssueGrant(r.Context(), raw, runID)
@@ -905,23 +1003,25 @@ func (s *Server) handleIssueGrant(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRevokeGrant(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	approver := approverFromContext(r.Context())
 	raw, err := readBoundedBody(w, r, s.cfg.MaxBodyBytes)
 	if err != nil {
 		s.handleBodyReadErr(w, r, err)
 		return
 	}
 	var req struct {
-		RevokedBy string `json:"revoked_by"`
-		Reason    string `json:"reason"`
+		Reason string `json:"reason"`
 	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
-		return
+	if len(strings.TrimSpace(string(raw))) > 0 {
+		dec := json.NewDecoder(strings.NewReader(string(raw)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+			return
+		}
 	}
 
-	gr, err := s.deps.Approvals.RevokeGrant(r.Context(), id, req.RevokedBy, req.Reason)
+	gr, err := s.deps.Approvals.RevokeGrant(r.Context(), id, approver.ID, req.Reason)
 	if err != nil {
 		s.mapApprovalErr(w, r, err)
 		return
@@ -1234,13 +1334,30 @@ func (s *Server) mapRunLookupErr(w http.ResponseWriter, r *http.Request, err err
 	writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
 }
 
+func (s *Server) currentPolicyVersion() string {
+	if s.deps.Policy == nil {
+		return "phase0-inline"
+	}
+	polVersion := s.deps.Policy.PolicyVersion()
+	if polVersion == "" {
+		return "phase0-inline"
+	}
+	return polVersion
+}
+
 func (s *Server) mapApprovalErr(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, approval.ErrNotFound):
 		writeError(w, r, http.StatusNotFound, "not_found", err.Error(), nil)
-	case errors.Is(err, approval.ErrSelfApproval), errors.Is(err, approval.ErrDigestMismatch), errors.Is(err, approval.ErrRunMismatch):
+	case errors.Is(err, approval.ErrSelfApproval),
+		errors.Is(err, approval.ErrInsufficientRole),
+		errors.Is(err, approval.ErrGrantRequired),
+		errors.Is(err, approval.ErrDigestMismatch),
+		errors.Is(err, approval.ErrRunMismatch):
 		writeError(w, r, http.StatusForbidden, "forbidden", err.Error(), nil)
-	case errors.Is(err, approval.ErrAlreadyResolved), errors.Is(err, approval.ErrExpired):
+	case errors.Is(err, approval.ErrAlreadyResolved),
+		errors.Is(err, approval.ErrExpired),
+		errors.Is(err, approval.ErrNewRequestRequired):
 		writeError(w, r, http.StatusConflict, "conflict", err.Error(), nil)
 	case errors.Is(err, approval.ErrInvalidInput):
 		writeError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)

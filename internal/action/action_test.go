@@ -66,6 +66,26 @@ func TestDigestDeterministicAndSensitive(t *testing.T) {
 	if d3 == d1 {
 		t.Fatal("expected param change to alter digest")
 	}
+
+	// Null bytes in snapshotID vs policyVersion must remain domain-separated.
+	dBound1, err := action.Digest(a1, "snap\x00a", "pol")
+	if err != nil {
+		t.Fatalf("Digest dBound1: %v", err)
+	}
+	dBound2, err := action.Digest(a1, "snap", "a\x00pol")
+	if err != nil {
+		t.Fatalf("Digest dBound2: %v", err)
+	}
+	if dBound1 == dBound2 {
+		t.Fatal("expected distinct digests across null-byte snapshot/policy boundary")
+	}
+
+	// Invalid UTF-8 strings must fail closed rather than lossy replacement to U+FFFD.
+	aBadUTF8 := a1
+	aBadUTF8.Params = map[string]any{"raw": "\xe1"}
+	if _, err := action.Digest(aBadUTF8, "snap-1", "v1.0.0"); err == nil {
+		t.Fatal("expected invalid UTF-8 param string to be rejected")
+	}
 }
 
 func TestPathNormalizationAndTraversalRejection(t *testing.T) {

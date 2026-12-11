@@ -120,18 +120,22 @@ type EgressRuleRecord struct {
 type ApprovalRecord struct {
 	ID                 string `json:"id"`
 	RunID              string `json:"run_id"`
+	Kind               string `json:"kind"`
 	ActionDigest       string `json:"action_digest"`
+	PreviewRef         string `json:"preview_ref"`
 	Tool               string `json:"tool"`
 	EffectClass        string `json:"effect_class"`
 	Provenance         string `json:"provenance"`
 	PrincipalID        string `json:"principal_id"`
 	PrincipalKind      string `json:"principal_kind"`
 	ParamsRedactedJSON string `json:"params_redacted_json"`
+	PathsJSON          string `json:"paths_json"`
 	SnapshotID         string `json:"snapshot_id"`
 	PolicyVersion      string `json:"policy_version"`
 	OutboxID           string `json:"outbox_id,omitempty"`
 	Status             string `json:"status"`
 	ApprovedBy         string `json:"approved_by,omitempty"`
+	ApprovedRole       string `json:"approved_role,omitempty"`
 	Reason             string `json:"reason,omitempty"`
 	ExpiresAt          string `json:"expires_at"`
 	CreatedAt          string `json:"created_at"`
@@ -140,19 +144,21 @@ type ApprovalRecord struct {
 
 // GrantRecord persists a human-issued scoped capability and budget grant.
 type GrantRecord struct {
-	ID             string `json:"id"`
-	RunID          string `json:"run_id,omitempty"`
-	ScopePathsJSON string `json:"scope_paths_json"`
-	PlanID         string `json:"plan_id"`
-	BudgetJSON     string `json:"budget_json"`
-	Expiry         string `json:"expiry"`
-	PrincipalJSON  string `json:"principal_json"`
-	IssuedByJSON   string `json:"issued_by_json"`
-	Active         bool   `json:"active"`
-	RevokedBy      string `json:"revoked_by,omitempty"`
-	RevokeReason   string `json:"revoke_reason,omitempty"`
-	RevokedAt      string `json:"revoked_at,omitempty"`
-	CreatedAt      string `json:"created_at"`
+	ID                  string `json:"id"`
+	RunID               string `json:"run_id,omitempty"`
+	ScopePathsJSON      string `json:"scope_paths_json"`
+	PlanID              string `json:"plan_id"`
+	BudgetJSON          string `json:"budget_json"`
+	UsedActions         int64  `json:"used_actions"`
+	UsedExternalEffects int64  `json:"used_external_effects"`
+	Expiry              string `json:"expiry"`
+	PrincipalJSON       string `json:"principal_json"`
+	IssuedByJSON        string `json:"issued_by_json"`
+	Active              bool   `json:"active"`
+	RevokedBy           string `json:"revoked_by,omitempty"`
+	RevokeReason        string `json:"revoke_reason,omitempty"`
+	RevokedAt           string `json:"revoked_at,omitempty"`
+	CreatedAt           string `json:"created_at"`
 }
 
 // AgentEventRecord persists a validated, secret-redacted multi-agent crew telemetry event.
@@ -196,9 +202,11 @@ type Store interface {
 	SaveEgressRule(ctx context.Context, rec EgressRuleRecord) error
 	ListEgressRules(ctx context.Context, runID string) ([]EgressRuleRecord, error)
 	SaveApproval(ctx context.Context, rec ApprovalRecord) error
+	CompareAndUpdateApproval(ctx context.Context, id, expectedStatus string, updated ApprovalRecord) (bool, error)
 	GetApproval(ctx context.Context, id string) (ApprovalRecord, bool, error)
 	ListApprovals(ctx context.Context, status, runID string) ([]ApprovalRecord, error)
 	SaveGrant(ctx context.Context, rec GrantRecord) error
+	IncrementGrantUsage(ctx context.Context, id string, actionsDelta, externalDelta int64) (bool, error)
 	GetGrant(ctx context.Context, id string) (GrantRecord, bool, error)
 	ListGrants(ctx context.Context, runID string, activeOnly bool) ([]GrantRecord, error)
 	SaveAgentEvent(ctx context.Context, rec AgentEventRecord) (AgentEventRecord, error)
@@ -315,18 +323,22 @@ CREATE TABLE IF NOT EXISTS egress_allowlist (
 CREATE TABLE IF NOT EXISTS approvals (
 	id TEXT PRIMARY KEY,
 	run_id TEXT NOT NULL,
+	kind TEXT NOT NULL DEFAULT 'action',
 	action_digest TEXT NOT NULL,
+	preview_ref TEXT NOT NULL DEFAULT '',
 	tool TEXT NOT NULL,
 	effect_class TEXT NOT NULL,
 	provenance TEXT NOT NULL,
 	principal_id TEXT NOT NULL,
 	principal_kind TEXT NOT NULL,
 	params_redacted_json TEXT NOT NULL DEFAULT '{}',
+	paths_json TEXT NOT NULL DEFAULT '[]',
 	snapshot_id TEXT NOT NULL,
 	policy_version TEXT NOT NULL,
 	outbox_id TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL,
 	approved_by TEXT NOT NULL DEFAULT '',
+	approved_role TEXT NOT NULL DEFAULT '',
 	reason TEXT NOT NULL DEFAULT '',
 	expires_at TEXT NOT NULL,
 	created_at TEXT NOT NULL,
@@ -339,6 +351,8 @@ CREATE TABLE IF NOT EXISTS grants (
 	scope_paths_json TEXT NOT NULL,
 	plan_id TEXT NOT NULL,
 	budget_json TEXT NOT NULL,
+	used_actions INTEGER NOT NULL DEFAULT 0,
+	used_external_effects INTEGER NOT NULL DEFAULT 0,
 	expiry TEXT NOT NULL,
 	principal_json TEXT NOT NULL,
 	issued_by_json TEXT NOT NULL,
@@ -364,17 +378,45 @@ CREATE INDEX IF NOT EXISTS idx_agent_events_run_seq ON agent_events(run_id, seq)
 		_ = db.Close()
 		return nil, fmt.Errorf("init sqlite schema: %w", err)
 	}
-	if err := ensureRunPrincipalColumn(db); err != nil {
+	if err := ensureSchemaMigrations(db); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("migrate runs schema: %w", err)
+		return nil, fmt.Errorf("migrate sqlite schema: %w", err)
 	}
 	return &SQLiteStore{db: db}, nil
 }
 
-func ensureRunPrincipalColumn(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(runs)`)
+func ensureSchemaMigrations(db *sql.DB) error {
+	migrations := []struct {
+		tableQuery string
+		col        string
+		alterStmt  string
+	}{
+		{`PRAGMA table_info(runs)`, "principal_id", `ALTER TABLE runs ADD COLUMN principal_id TEXT NOT NULL DEFAULT ''`},
+		{`PRAGMA table_info(approvals)`, "kind", `ALTER TABLE approvals ADD COLUMN kind TEXT NOT NULL DEFAULT 'action'`},
+		{`PRAGMA table_info(approvals)`, "preview_ref", `ALTER TABLE approvals ADD COLUMN preview_ref TEXT NOT NULL DEFAULT ''`},
+		{`PRAGMA table_info(approvals)`, "approved_role", `ALTER TABLE approvals ADD COLUMN approved_role TEXT NOT NULL DEFAULT ''`},
+		{`PRAGMA table_info(approvals)`, "paths_json", `ALTER TABLE approvals ADD COLUMN paths_json TEXT NOT NULL DEFAULT '[]'`},
+		{`PRAGMA table_info(grants)`, "used_actions", `ALTER TABLE grants ADD COLUMN used_actions INTEGER NOT NULL DEFAULT 0`},
+		{`PRAGMA table_info(grants)`, "used_external_effects", `ALTER TABLE grants ADD COLUMN used_external_effects INTEGER NOT NULL DEFAULT 0`},
+	}
+	for _, m := range migrations {
+		has, err := tableHasColumn(db, m.tableQuery, m.col)
+		if err != nil {
+			return err
+		}
+		if !has {
+			if _, err := db.Exec(m.alterStmt); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func tableHasColumn(db *sql.DB, pragmaQuery, colName string) (bool, error) {
+	rows, err := db.Query(pragmaQuery)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
@@ -386,17 +428,13 @@ func ensureRunPrincipalColumn(db *sql.DB) error {
 			pk          int
 		)
 		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
-			return err
+			return false, err
 		}
-		if name == "principal_id" {
-			return nil
+		if name == colName {
+			return true, nil
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	_, err = db.Exec(`ALTER TABLE runs ADD COLUMN principal_id TEXT NOT NULL DEFAULT ''`)
-	return err
+	return false, rows.Err()
 }
 
 // Close closes the SQLite connection.
@@ -1053,22 +1091,56 @@ func (s *SQLiteStore) SaveApproval(ctx context.Context, rec ApprovalRecord) erro
 	if rec.ParamsRedactedJSON == "" {
 		rec.ParamsRedactedJSON = "{}"
 	}
+	if rec.PathsJSON == "" {
+		rec.PathsJSON = "[]"
+	}
+	if rec.Kind == "" {
+		rec.Kind = "action"
+	}
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO approvals (
-	id, run_id, action_digest, tool, effect_class, provenance,
-	principal_id, principal_kind, params_redacted_json, snapshot_id, policy_version,
-	outbox_id, status, approved_by, reason, expires_at, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	id, run_id, kind, action_digest, preview_ref, tool, effect_class, provenance,
+	principal_id, principal_kind, params_redacted_json, paths_json, snapshot_id, policy_version,
+	outbox_id, status, approved_by, approved_role, reason, expires_at, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	status = excluded.status,
 	approved_by = excluded.approved_by,
+	approved_role = excluded.approved_role,
 	reason = excluded.reason,
 	updated_at = excluded.updated_at`,
-		rec.ID, rec.RunID, rec.ActionDigest, rec.Tool, rec.EffectClass, rec.Provenance,
-		rec.PrincipalID, rec.PrincipalKind, rec.ParamsRedactedJSON, rec.SnapshotID, rec.PolicyVersion,
-		rec.OutboxID, rec.Status, rec.ApprovedBy, rec.Reason, rec.ExpiresAt, rec.CreatedAt, rec.UpdatedAt,
+		rec.ID, rec.RunID, rec.Kind, rec.ActionDigest, rec.PreviewRef, rec.Tool, rec.EffectClass, rec.Provenance,
+		rec.PrincipalID, rec.PrincipalKind, rec.ParamsRedactedJSON, rec.PathsJSON, rec.SnapshotID, rec.PolicyVersion,
+		rec.OutboxID, rec.Status, rec.ApprovedBy, rec.ApprovedRole, rec.Reason, rec.ExpiresAt, rec.CreatedAt, rec.UpdatedAt,
 	)
 	return err
+}
+
+// CompareAndUpdateApproval atomically transitions approval id when its persisted status matches expectedStatus.
+func (s *SQLiteStore) CompareAndUpdateApproval(ctx context.Context, id, expectedStatus string, updated ApprovalRecord) (bool, error) {
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(expectedStatus) == "" {
+		return false, errors.New("approval id and expectedStatus are required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil {
+		return false, errors.New("store is closed")
+	}
+	res, err := s.db.ExecContext(ctx, `
+UPDATE approvals
+SET status = ?, approved_by = ?, approved_role = ?, reason = ?, updated_at = ?
+WHERE id = ? AND status = ?`,
+		updated.Status, updated.ApprovedBy, updated.ApprovedRole, updated.Reason, updated.UpdatedAt,
+		id, expectedStatus,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
 }
 
 // GetApproval returns a persisted approval record by id, or false if absent.
@@ -1082,9 +1154,9 @@ func (s *SQLiteStore) GetApproval(ctx context.Context, id string) (ApprovalRecor
 		return ApprovalRecord{}, false, errors.New("store is closed")
 	}
 	row := s.db.QueryRowContext(ctx, `
-SELECT id, run_id, action_digest, tool, effect_class, provenance,
-       principal_id, principal_kind, params_redacted_json, snapshot_id, policy_version,
-       outbox_id, status, approved_by, reason, expires_at, created_at, updated_at
+SELECT id, run_id, kind, action_digest, preview_ref, tool, effect_class, provenance,
+       principal_id, principal_kind, params_redacted_json, paths_json, snapshot_id, policy_version,
+       outbox_id, status, approved_by, approved_role, reason, expires_at, created_at, updated_at
 FROM approvals WHERE id = ?`, id)
 	rec, err := scanApproval(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1106,9 +1178,9 @@ func (s *SQLiteStore) ListApprovals(ctx context.Context, status, runID string) (
 	status = strings.TrimSpace(status)
 	runID = strings.TrimSpace(runID)
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, run_id, action_digest, tool, effect_class, provenance,
-       principal_id, principal_kind, params_redacted_json, snapshot_id, policy_version,
-       outbox_id, status, approved_by, reason, expires_at, created_at, updated_at
+SELECT id, run_id, kind, action_digest, preview_ref, tool, effect_class, provenance,
+       principal_id, principal_kind, params_redacted_json, paths_json, snapshot_id, policy_version,
+       outbox_id, status, approved_by, approved_role, reason, expires_at, created_at, updated_at
 FROM approvals
 WHERE (? = '' OR status = ?) AND (? = '' OR run_id = ?)
 ORDER BY created_at ASC, id ASC`, status, status, runID, runID)
@@ -1130,9 +1202,9 @@ ORDER BY created_at ASC, id ASC`, status, status, runID, runID)
 func scanApproval(sc interface{ Scan(dest ...any) error }) (ApprovalRecord, error) {
 	var rec ApprovalRecord
 	err := sc.Scan(
-		&rec.ID, &rec.RunID, &rec.ActionDigest, &rec.Tool, &rec.EffectClass, &rec.Provenance,
-		&rec.PrincipalID, &rec.PrincipalKind, &rec.ParamsRedactedJSON, &rec.SnapshotID, &rec.PolicyVersion,
-		&rec.OutboxID, &rec.Status, &rec.ApprovedBy, &rec.Reason, &rec.ExpiresAt, &rec.CreatedAt, &rec.UpdatedAt,
+		&rec.ID, &rec.RunID, &rec.Kind, &rec.ActionDigest, &rec.PreviewRef, &rec.Tool, &rec.EffectClass, &rec.Provenance,
+		&rec.PrincipalID, &rec.PrincipalKind, &rec.ParamsRedactedJSON, &rec.PathsJSON, &rec.SnapshotID, &rec.PolicyVersion,
+		&rec.OutboxID, &rec.Status, &rec.ApprovedBy, &rec.ApprovedRole, &rec.Reason, &rec.ExpiresAt, &rec.CreatedAt, &rec.UpdatedAt,
 	)
 	return rec, err
 }
@@ -1153,18 +1225,46 @@ func (s *SQLiteStore) SaveGrant(ctx context.Context, rec GrantRecord) error {
 	}
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO grants (
-	id, run_id, scope_paths_json, plan_id, budget_json, expiry,
+	id, run_id, scope_paths_json, plan_id, budget_json, used_actions, used_external_effects, expiry,
 	principal_json, issued_by_json, active, revoked_by, revoke_reason, revoked_at, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
+	used_actions = excluded.used_actions,
+	used_external_effects = excluded.used_external_effects,
 	active = excluded.active,
 	revoked_by = excluded.revoked_by,
 	revoke_reason = excluded.revoke_reason,
 	revoked_at = excluded.revoked_at`,
-		rec.ID, rec.RunID, rec.ScopePathsJSON, rec.PlanID, rec.BudgetJSON, rec.Expiry,
+		rec.ID, rec.RunID, rec.ScopePathsJSON, rec.PlanID, rec.BudgetJSON, rec.UsedActions, rec.UsedExternalEffects, rec.Expiry,
 		rec.PrincipalJSON, rec.IssuedByJSON, activeInt, rec.RevokedBy, rec.RevokeReason, rec.RevokedAt, rec.CreatedAt,
 	)
 	return err
+}
+
+// IncrementGrantUsage atomically increments action and external effect usage on an active grant.
+func (s *SQLiteStore) IncrementGrantUsage(ctx context.Context, id string, actionsDelta, externalDelta int64) (bool, error) {
+	if strings.TrimSpace(id) == "" {
+		return false, errors.New("grant id is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil {
+		return false, errors.New("store is closed")
+	}
+	res, err := s.db.ExecContext(ctx, `
+UPDATE grants
+SET used_actions = used_actions + ?, used_external_effects = used_external_effects + ?
+WHERE id = ? AND active = 1`,
+		actionsDelta, externalDelta, id,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
 }
 
 // GetGrant returns a grant record by id, or false when absent.
@@ -1178,7 +1278,7 @@ func (s *SQLiteStore) GetGrant(ctx context.Context, id string) (GrantRecord, boo
 		return GrantRecord{}, false, errors.New("store is closed")
 	}
 	row := s.db.QueryRowContext(ctx, `
-SELECT id, run_id, scope_paths_json, plan_id, budget_json, expiry,
+SELECT id, run_id, scope_paths_json, plan_id, budget_json, used_actions, used_external_effects, expiry,
        principal_json, issued_by_json, active, revoked_by, revoke_reason, revoked_at, created_at
 FROM grants WHERE id = ?`, id)
 	rec, err := scanGrant(row)
@@ -1204,7 +1304,7 @@ func (s *SQLiteStore) ListGrants(ctx context.Context, runID string, activeOnly b
 		activeInt = 1
 	}
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, run_id, scope_paths_json, plan_id, budget_json, expiry,
+SELECT id, run_id, scope_paths_json, plan_id, budget_json, used_actions, used_external_effects, expiry,
        principal_json, issued_by_json, active, revoked_by, revoke_reason, revoked_at, created_at
 FROM grants
 WHERE (? = '' OR run_id = ? OR run_id = '') AND (? = 0 OR active = 1)
@@ -1230,7 +1330,7 @@ func scanGrant(sc interface{ Scan(dest ...any) error }) (GrantRecord, error) {
 		activeInt int
 	)
 	err := sc.Scan(
-		&rec.ID, &rec.RunID, &rec.ScopePathsJSON, &rec.PlanID, &rec.BudgetJSON, &rec.Expiry,
+		&rec.ID, &rec.RunID, &rec.ScopePathsJSON, &rec.PlanID, &rec.BudgetJSON, &rec.UsedActions, &rec.UsedExternalEffects, &rec.Expiry,
 		&rec.PrincipalJSON, &rec.IssuedByJSON, &activeInt, &rec.RevokedBy, &rec.RevokeReason, &rec.RevokedAt, &rec.CreatedAt,
 	)
 	rec.Active = activeInt != 0

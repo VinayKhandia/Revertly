@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Provenance tags the trust origin of an action's inputs.
@@ -156,14 +157,29 @@ func Canonicalize(a Action) ([]byte, error) {
 
 // Digest computes the approval-binding SHA-256 hex digest over canonical action, snapshotID, and policyVersion.
 func Digest(a Action, snapshotID, policyVersion string) (string, error) {
+	if !utf8.ValidString(snapshotID) || !utf8.ValidString(policyVersion) {
+		return "", fmt.Errorf("invalid UTF-8 snapshot or policy identifier")
+	}
 	canon, err := Canonicalize(a)
 	if err != nil {
 		return "", err
 	}
 	h := sha256.New()
 	_, _ = h.Write(canon)
-	_, _ = fmt.Fprintf(h, "\x00%s\x00%s", snapshotID, policyVersion)
+	_, _ = fmt.Fprintf(h, "\x00%d:%s\x00%d:%s", len(snapshotID), snapshotID, len(policyVersion), policyVersion)
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func writeCanonicalString(buf *bytes.Buffer, s string) error {
+	if !utf8.ValidString(s) {
+		return fmt.Errorf("invalid UTF-8 string in canonical JSON")
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	buf.Write(b)
+	return nil
 }
 
 func writeCanonicalJSON(buf *bytes.Buffer, v any) error {
@@ -177,8 +193,7 @@ func writeCanonicalJSON(buf *bytes.Buffer, v any) error {
 			buf.WriteString("false")
 		}
 	case string:
-		b, _ := json.Marshal(val)
-		buf.Write(b)
+		return writeCanonicalString(buf, val)
 	case int:
 		buf.WriteString(strconv.Itoa(val))
 	case int64:
@@ -204,8 +219,9 @@ func writeCanonicalJSON(buf *bytes.Buffer, v any) error {
 			if i > 0 {
 				buf.WriteByte(',')
 			}
-			b, _ := json.Marshal(s)
-			buf.Write(b)
+			if err := writeCanonicalString(buf, s); err != nil {
+				return err
+			}
 		}
 		buf.WriteByte(']')
 	case []any:
@@ -230,8 +246,9 @@ func writeCanonicalJSON(buf *bytes.Buffer, v any) error {
 			if i > 0 {
 				buf.WriteByte(',')
 			}
-			kb, _ := json.Marshal(k)
-			buf.Write(kb)
+			if err := writeCanonicalString(buf, k); err != nil {
+				return err
+			}
 			buf.WriteByte(':')
 			if err := writeCanonicalJSON(buf, val[k]); err != nil {
 				return err

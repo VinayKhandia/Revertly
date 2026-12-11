@@ -300,17 +300,20 @@ func TestPhase3StoreExtensions(t *testing.T) {
 		t.Fatalf("OpenSQLite: %v", err)
 	}
 
-	// Approvals round-trip & filtering.
-	if err := st.SaveApproval(ctx, store.ApprovalRecord{
+	// Approvals round-trip & CAS transition.
+	aprRec := store.ApprovalRecord{
 		ID:                 "apr-1",
 		RunID:              "run-p3-1",
+		Kind:               "action",
 		ActionDigest:       "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		PreviewRef:         "/v1/approvals/apr-1/preview",
 		Tool:               "open_pr",
 		EffectClass:        "deferrable",
 		Provenance:         "user_instruction",
 		PrincipalID:        "dev-1",
 		PrincipalKind:      "agent",
 		ParamsRedactedJSON: `{"title":"fix"}`,
+		PathsJSON:          `["src/app.go"]`,
 		SnapshotID:         "snap-1",
 		PolicyVersion:      "sha256:aaa",
 		OutboxID:           "ob-1",
@@ -318,8 +321,22 @@ func TestPhase3StoreExtensions(t *testing.T) {
 		ExpiresAt:          "2099-01-01T00:00:00Z",
 		CreatedAt:          "2026-12-11T00:00:00Z",
 		UpdatedAt:          "2026-12-11T00:00:00Z",
-	}); err != nil {
+	}
+	if err := st.SaveApproval(ctx, aprRec); err != nil {
 		t.Fatalf("SaveApproval: %v", err)
+	}
+	casRec := aprRec
+	casRec.Status = "approved"
+	casRec.ApprovedBy = "alice"
+	casRec.ApprovedRole = "owner"
+	casRec.UpdatedAt = "2026-12-11T00:00:05Z"
+	okCAS, err := st.CompareAndUpdateApproval(ctx, "apr-1", "pending", casRec)
+	if err != nil || !okCAS {
+		t.Fatalf("CompareAndUpdateApproval first win: ok=%v err=%v", okCAS, err)
+	}
+	okCAS2, err := st.CompareAndUpdateApproval(ctx, "apr-1", "pending", casRec)
+	if err != nil || okCAS2 {
+		t.Fatalf("CompareAndUpdateApproval replay must return false, got ok=%v err=%v", okCAS2, err)
 	}
 
 	// Grants round-trip & active filtering.
@@ -394,8 +411,8 @@ func TestPhase3StoreExtensions(t *testing.T) {
 	if err != nil || !ok || apr.Tool != "open_pr" {
 		t.Fatalf("GetApproval: apr=%+v ok=%v err=%v", apr, ok, err)
 	}
-	aprs, err := reopened.ListApprovals(ctx, "pending", "run-p3-1")
-	if err != nil || len(aprs) != 1 {
+	aprs, err := reopened.ListApprovals(ctx, "approved", "run-p3-1")
+	if err != nil || len(aprs) != 1 || aprs[0].Kind != "action" || aprs[0].ApprovedRole != "owner" {
 		t.Fatalf("ListApprovals: aprs=%+v err=%v", aprs, err)
 	}
 

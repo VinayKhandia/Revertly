@@ -129,11 +129,14 @@ func newTestServer(t *testing.T, opts ...func(*api.Config, *api.Dependencies)) (
 	}
 
 	cfg := api.Config{
-		Version:            "0.3.0-test",
-		Commit:             "abc1234",
-		Date:               "2026-12-11T00:00:00Z",
-		AgentToken:         testAgentToken,
-		ApprovalToken:      testApprovalToken,
+		Version:       "0.3.0-test",
+		Commit:        "abc1234",
+		Date:          "2026-12-11T00:00:00Z",
+		AgentToken:    testAgentToken,
+		ApprovalToken: testApprovalToken,
+		ApprovalCredentials: map[string]approval.Approver{
+			testApprovalToken: {ID: "human-alice", Role: approval.RoleOwner},
+		},
 		PolicyPaths:        []string{polPath},
 		MaxBodyBytes:       1 << 20,
 		RequestTimeout:     5 * time.Second,
@@ -382,7 +385,7 @@ func TestOpenAPIContractAllEndpointsAndErrors(t *testing.T) {
 	// Wait: let's test an "ask" action first (inline python3 -c triggers ask in default.yaml -> creates pending approval!),
 	// AND test another server with a permissive repo policy for deferrable staging OR check open_pr contract behavior!
 	st, askBody, _ := doContractRequest(t, agentH, v, http.MethodPost, "/v1/actions", testAgentToken, map[string]any{
-		"tool":                   "Bash",
+		"tool":                   "run_command",
 		"params":                 map[string]any{"command": "python3 -c 'print(1)'"},
 		"principal":              map[string]any{"id": "agent-dev", "kind": "agent", "role": "developer"},
 		"run_id":                 "run-c-1",
@@ -434,8 +437,8 @@ func TestOpenAPIContractAllEndpointsAndErrors(t *testing.T) {
 		t.Fatalf("GET /v1/approvals/{id}/preview = %d", st)
 	}
 	st, _, _ = doContractRequest(t, approvalH, v, http.MethodPost, "/v1/approvals/"+askDec.ApprovalID+"/approve", testApprovalToken, map[string]any{
-		"approved_by": "human-alice",
-		"reason":      "verified python one-liner",
+		"digest": askDec.ActionDigest,
+		"reason": "verified python one-liner",
 	})
 	if st != http.StatusOK {
 		t.Fatalf("POST /v1/approvals/{id}/approve = %d", st)
@@ -473,8 +476,7 @@ func TestOpenAPIContractAllEndpointsAndErrors(t *testing.T) {
 		t.Fatalf("GET /v1/grants = %d", st)
 	}
 	st, _, _ = doContractRequest(t, approvalH, v, http.MethodPost, "/v1/grants/"+grObj.ID+"/revoke", testApprovalToken, map[string]any{
-		"revoked_by": "human-alice",
-		"reason":     "finished",
+		"reason": "finished",
 	})
 	if st != http.StatusOK {
 		t.Fatalf("POST /v1/grants/{id}/revoke = %d", st)
@@ -538,7 +540,7 @@ func TestOpenAPIContractAllEndpointsAndErrors(t *testing.T) {
 
 	// Reject path contract check.
 	st, ask2Body, _ := doContractRequest(t, agentH, v, http.MethodPost, "/v1/actions", testAgentToken, map[string]any{
-		"tool":                   "Bash",
+		"tool":                   "run_command",
 		"params":                 map[string]any{"command": "node -e 'console.log(1)'"},
 		"principal":              map[string]any{"id": "agent-dev", "kind": "agent"},
 		"run_id":                 "run-c-1",
@@ -554,8 +556,7 @@ func TestOpenAPIContractAllEndpointsAndErrors(t *testing.T) {
 	}
 	_ = json.Unmarshal(ask2Body, &ask2)
 	st, _, _ = doContractRequest(t, approvalH, v, http.MethodPost, "/v1/approvals/"+ask2.ApprovalID+"/reject", testApprovalToken, map[string]any{
-		"rejected_by": "human-alice",
-		"reason":      "deny script",
+		"reason": "deny script",
 	})
 	if st != http.StatusOK {
 		t.Fatalf("POST /v1/approvals/{id}/reject = %d", st)
@@ -689,8 +690,8 @@ rules:
 		t.Fatalf("preview missing outbox item: %d body=%s", st, string(prevBody))
 	}
 	st, _, _ = doContractRequest(t, approvalH, v, http.MethodPost, "/v1/approvals/"+prDec.ApprovalID+"/approve", testApprovalToken, map[string]any{
-		"approved_by": "human-op",
-		"reason":      "ship it",
+		"digest": prDec.ActionDigest,
+		"reason": "ship it",
 	})
 	if st != http.StatusOK {
 		t.Fatalf("approve = %d", st)
@@ -707,7 +708,15 @@ rules:
 func TestPlaneIsolationAndSelfApprovalBlocked(t *testing.T) {
 	t.Parallel()
 
-	srv, _, _ := newTestServer(t)
+	reviewerTok := strings.Join([]string{"rev", "cred", "03"}, "-")
+	selfCredTok := strings.Join([]string{"self", "cred", "04"}, "-")
+	srv, _, _ := newTestServer(t, func(cfg *api.Config, _ *api.Dependencies) {
+		cfg.ApprovalCredentials = map[string]approval.Approver{
+			testApprovalToken: {ID: "human-alice", Role: approval.RoleOwner},
+			reviewerTok:       {ID: "human-bob", Role: approval.RoleReviewer},
+			selfCredTok:       {ID: "agent-self", Role: approval.RoleOwner},
+		}
+	})
 	agentH := srv.AgentHandler()
 	approvalH := srv.ApprovalHandler()
 
@@ -738,7 +747,7 @@ func TestPlaneIsolationAndSelfApprovalBlocked(t *testing.T) {
 		t.Fatalf("expected 401 when approvalToken used on AgentHandler, got %d", rec.Code)
 	}
 
-	// Self-approval attempt on Approval Plane fails closed (403).
+	// Begin run for credential, role, digest-mismatch, and grant tests.
 	reqRun := httptest.NewRequest(http.MethodPost, "/v1/runs", strings.NewReader(`{"id":"run-sep-1","workspace_path":"ws"}`))
 	reqRun.Header.Set("Authorization", "Bearer "+testAgentToken)
 	recRun := httptest.NewRecorder()
@@ -746,9 +755,11 @@ func TestPlaneIsolationAndSelfApprovalBlocked(t *testing.T) {
 	if recRun.Code != http.StatusCreated {
 		t.Fatalf("begin run = %d", recRun.Code)
 	}
+
+	// Submit unknown tool action ("Bash" -> EffectUnknown) requiring grant + owner approval.
 	actPayload, _ := json.Marshal(action.Action{
 		Tool:                  "Bash",
-		Params:                map[string]any{"command": "python3 -c 'print(1)'"},
+		Params:                map[string]any{"command": "python3 -c 'print(1)'", "path": "src/fix.py"},
 		Principal:             action.Principal{ID: "agent-self", Kind: "agent"},
 		RunID:                 "run-sep-1",
 		Provenance:            action.ProvenanceUserInstruction,
@@ -760,17 +771,132 @@ func TestPlaneIsolationAndSelfApprovalBlocked(t *testing.T) {
 	recAct := httptest.NewRecorder()
 	agentH.ServeHTTP(recAct, reqAct)
 	var dec struct {
-		ApprovalID string `json:"approval_id"`
+		ApprovalID   string `json:"approval_id"`
+		ActionDigest string `json:"action_digest"`
 	}
 	_ = json.Unmarshal(recAct.Body.Bytes(), &dec)
 
+	// Spoofing approved_by in request body is rejected cleanly (400).
+	reqSpoof := httptest.NewRequest(http.MethodPost, "/v1/approvals/"+dec.ApprovalID+"/approve",
+		strings.NewReader(fmt.Sprintf(`{"approved_by":"human-alice","digest":%q}`, dec.ActionDigest)))
+	reqSpoof.Header.Set("Authorization", "Bearer "+testApprovalToken)
+	recSpoof := httptest.NewRecorder()
+	approvalH.ServeHTTP(recSpoof, reqSpoof)
+	if recSpoof.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when request body tries setting approved_by, got %d (%s)", recSpoof.Code, recSpoof.Body.String())
+	}
+
+	// Digest mismatch fails closed (403) and logs in ledger.
+	reqBadDig := httptest.NewRequest(http.MethodPost, "/v1/approvals/"+dec.ApprovalID+"/approve",
+		strings.NewReader(`{"digest":"sha256:`+strings.Repeat("0", 64)+`"}`))
+	reqBadDig.Header.Set("Authorization", "Bearer "+testApprovalToken)
+	recBadDig := httptest.NewRecorder()
+	approvalH.ServeHTTP(recBadDig, reqBadDig)
+	if recBadDig.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on digest mismatch, got %d (%s)", recBadDig.Code, recBadDig.Body.String())
+	}
+
+	// Self-approval via matching Approval Plane credential fails closed (403).
 	reqSelf := httptest.NewRequest(http.MethodPost, "/v1/approvals/"+dec.ApprovalID+"/approve",
-		strings.NewReader(`{"approved_by":"agent-self","reason":"trust me"}`))
-	reqSelf.Header.Set("Authorization", "Bearer "+testApprovalToken)
+		strings.NewReader(fmt.Sprintf(`{"digest":%q,"reason":"trust me"}`, dec.ActionDigest)))
+	reqSelf.Header.Set("Authorization", "Bearer "+selfCredTok)
 	recSelf := httptest.NewRecorder()
 	approvalH.ServeHTTP(recSelf, reqSelf)
 	if recSelf.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 Forbidden on self-approval, got %d (%s)", recSelf.Code, recSelf.Body.String())
+		t.Fatalf("expected 403 Forbidden on self-approval credential, got %d (%s)", recSelf.Code, recSelf.Body.String())
+	}
+
+	// Reviewer role cannot approve unknown/irreversible (403).
+	reqRev := httptest.NewRequest(http.MethodPost, "/v1/approvals/"+dec.ApprovalID+"/approve",
+		strings.NewReader(fmt.Sprintf(`{"digest":%q}`, dec.ActionDigest)))
+	reqRev.Header.Set("Authorization", "Bearer "+reviewerTok)
+	recRev := httptest.NewRecorder()
+	approvalH.ServeHTTP(recRev, reqRev)
+	if recRev.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for reviewer on unknown effect class, got %d (%s)", recRev.Code, recRev.Body.String())
+	}
+
+	// Owner cannot approve unknown/irreversible without explicit grant (403).
+	reqNoGrant := httptest.NewRequest(http.MethodPost, "/v1/approvals/"+dec.ApprovalID+"/approve",
+		strings.NewReader(fmt.Sprintf(`{"digest":%q}`, dec.ActionDigest)))
+	reqNoGrant.Header.Set("Authorization", "Bearer "+testApprovalToken)
+	recNoGrant := httptest.NewRecorder()
+	approvalH.ServeHTTP(recNoGrant, reqNoGrant)
+	if recNoGrant.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for unknown effect class without grant, got %d (%s)", recNoGrant.Code, recNoGrant.Body.String())
+	}
+
+	// After owner issues a grant covering src/**, owner approval succeeds; reviewer still cannot issue grants.
+	grantBody := `{"scope_paths":["src/**"],"plan_id":"plan-sep","budget":{"max_actions":5,"max_external_effects":1},"expiry":"2099-01-01T00:00:00Z","principal":{"id":"agent-self","kind":"agent"},"issued_by":{"id":"human-bob","kind":"human"}}`
+	reqRevGrant := httptest.NewRequest(http.MethodPost, "/v1/grants?run_id=run-sep-1", strings.NewReader(grantBody))
+	reqRevGrant.Header.Set("Authorization", "Bearer "+reviewerTok)
+	recRevGrant := httptest.NewRecorder()
+	approvalH.ServeHTTP(recRevGrant, reqRevGrant)
+	if recRevGrant.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden when reviewer tries issuing grant, got %d (%s)", recRevGrant.Code, recRevGrant.Body.String())
+	}
+
+	ownerGrantBody := `{"scope_paths":["src/**"],"plan_id":"plan-sep","budget":{"max_actions":5,"max_external_effects":1},"expiry":"2099-01-01T00:00:00Z","principal":{"id":"agent-self","kind":"agent"},"issued_by":{"id":"human-alice","kind":"human"}}`
+	reqGrant := httptest.NewRequest(http.MethodPost, "/v1/grants?run_id=run-sep-1", strings.NewReader(ownerGrantBody))
+	reqGrant.Header.Set("Authorization", "Bearer "+testApprovalToken)
+	recGrant := httptest.NewRecorder()
+	approvalH.ServeHTTP(recGrant, reqGrant)
+	if recGrant.Code != http.StatusCreated {
+		t.Fatalf("issue owner grant = %d (%s)", recGrant.Code, recGrant.Body.String())
+	}
+
+	reqOK := httptest.NewRequest(http.MethodPost, "/v1/approvals/"+dec.ApprovalID+"/approve",
+		strings.NewReader(fmt.Sprintf(`{"digest":%q,"reason":"explicit grant + owner"}`, dec.ActionDigest)))
+	reqOK.Header.Set("Authorization", "Bearer "+testApprovalToken)
+	recOK := httptest.NewRecorder()
+	approvalH.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK with grant + owner, got %d (%s)", recOK.Code, recOK.Body.String())
+	}
+
+	// Non-irreversible in-scope action ("run_command" python3 -c) passes without prompt; out-of-scope reprompts.
+	inScopeAct, _ := json.Marshal(action.Action{
+		Tool:                  "run_command",
+		Params:                map[string]any{"command": "python3 -c 'print(1)'", "path": "src/in_scope.py"},
+		Principal:             action.Principal{ID: "agent-self", Kind: "agent"},
+		RunID:                 "run-sep-1",
+		Provenance:            action.ProvenanceUserInstruction,
+		CapabilitiesRequested: []string{"exec"},
+		Timestamp:             time.Now().UTC().Format(time.RFC3339),
+	})
+	reqInScope := httptest.NewRequest(http.MethodPost, "/v1/actions", bytes.NewReader(inScopeAct))
+	reqInScope.Header.Set("Authorization", "Bearer "+testAgentToken)
+	recInScope := httptest.NewRecorder()
+	agentH.ServeHTTP(recInScope, reqInScope)
+	var decIn struct {
+		Decision   string `json:"decision"`
+		ApprovalID string `json:"approval_id"`
+	}
+	_ = json.Unmarshal(recInScope.Body.Bytes(), &decIn)
+	if decIn.Decision != "allow" || decIn.ApprovalID != "" {
+		t.Fatalf("expected in-scope grant action to pass without prompt, got %s", recInScope.Body.String())
+	}
+
+	outScopeAct, _ := json.Marshal(action.Action{
+		Tool:                  "run_command",
+		Params:                map[string]any{"command": "python3 -c 'print(1)'", "path": "docs/out_of_scope.py"},
+		Principal:             action.Principal{ID: "agent-self", Kind: "agent"},
+		RunID:                 "run-sep-1",
+		Provenance:            action.ProvenanceUserInstruction,
+		CapabilitiesRequested: []string{"exec"},
+		Timestamp:             time.Now().UTC().Format(time.RFC3339),
+	})
+	reqOutScope := httptest.NewRequest(http.MethodPost, "/v1/actions", bytes.NewReader(outScopeAct))
+	reqOutScope.Header.Set("Authorization", "Bearer "+testAgentToken)
+	recOutScope := httptest.NewRecorder()
+	agentH.ServeHTTP(recOutScope, reqOutScope)
+	var decOut struct {
+		Decision   string `json:"decision"`
+		ApprovalID string `json:"approval_id"`
+	}
+	_ = json.Unmarshal(recOutScope.Body.Bytes(), &decOut)
+	if decOut.Decision != "ask" || decOut.ApprovalID == "" {
+		t.Fatalf("expected out-of-scope action to reprompt (ask), got %s", recOutScope.Body.String())
 	}
 }
 
